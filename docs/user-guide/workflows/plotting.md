@@ -1,6 +1,6 @@
 # Plotting LDSC3 Results
 
-Last updated on: 2026-10-30
+Last updated on: 2026-12-01
 
 The plotting command turns a completed LDSC3 result directory into one concise exploratory figure.
 It chooses the plot from the result metadata, so you provide the result root rather than a table or plot type.
@@ -72,6 +72,13 @@ Older runs without `diagnostics/ld_score_regression_bins.tsv` must be rerun; the
 Each dark-grey horizontal bar is an annotation's heritability enrichment. The error bar is one block-jackknife standard error. The dashed grey line at enrichment 1 is the null expectation that an annotation's share of heritability equals its share of SNPs.
 
 Values above 1 indicate enrichment; values below 1 indicate depletion. Overlapping annotations and correlated LD scores mean bars are not independent. The plot intentionally does not display functional coefficients or p-values.
+
+The plot draws only binary annotations.
+For a continuous annotation, such as the MAF-adjusted annotations of baselineLD v2.2, the share of SNPs is a sum of annotation values that can be near zero or negative, so its enrichment can be extreme and would compress every other bar.
+Continuous annotations, as classified in `annotation_types` of the result metadata, are therefore left out: a note under the figure gives their number, `plots/diagnostics/metadata.json` lists them under `omitted_continuous_annotations`, and the plot log names them.
+Their values remain in `partitioned_h2.tsv`; read their `coefficient` and `coefficient_p` there, or summarize one of them with [`ldsc quantile-h2`](../../reference/results/quantile-h2.md).
+Annotations classified `unknown`, as in an LD-score directory converted by an earlier LDSC3 version, are drawn.
+If every annotation is continuous, the command stops without writing a figure.
 
 ### Query/cell-type annotation evidence
 

@@ -25,6 +25,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,9 @@ from .._runtime.workflow_logging import log_inputs, log_outputs, materializing_o
 from ..config import get_global_config
 from ..errors import LDSCInputError
 from .._runtime.paths import ensure_output_directory, output_directory_path
+
+
+LOGGER = logging.getLogger("LDSC.plot")
 
 
 # Repair sentences shared by several plotting input errors.
@@ -146,6 +150,13 @@ def plot_result(
 
     Notes
     -----
+    The functional partitioned-h2 enrichment plot draws only annotations that
+    the result metadata does not classify as ``"quantitative"``; continuous
+    annotations are listed in the plot metadata field
+    ``omitted_continuous_annotations``, logged, and counted in a note on the
+    figure. A table with only continuous annotations raises
+    ``LDSCInputError`` before any file is written.
+
     Both rg plots annotate saved single-trait observed-scale heritability and
     block-jackknife SE from the table declared by ``files.h2_per_trait`` in
     source metadata. Rows are matched by ``trait_name`` using ``total_h2_obs``
@@ -176,8 +187,12 @@ def plot_result(
     family = _plot_artifact_family(destination, contract)
     paths = {**family.paths, "log": destination / "diagnostics" / "plot.log"}
     family.preflight(overwrite=overwrite, additional_paths=[paths["log"]])
+    omitted: list[str] | None = None
+    if contract.kind == "functional_h2_enrichment":
+        table, omitted = builders.functional_enrichment_rows(table, metadata)
     figure, axes = builders.build_plot(
         contract.kind, table, metadata, h2_per_trait=None if rg_heritability is None else rg_heritability.table,
+        omitted_annotations=omitted or (),
     )
     plot_metadata = {
         "artifact_type": "plot_result",
@@ -191,12 +206,20 @@ def plot_result(
     }
     if rg_heritability is not None:
         plot_metadata["heritability_annotations"] = rg_heritability.annotation_metadata(source_dir)
+    if omitted is not None:
+        plot_metadata["omitted_continuous_annotations"] = omitted
     try:
         ensure_output_directory(destination, label="plot output directory")
         ensure_output_directory(destination / "diagnostics", label="plot diagnostics directory")
         log_level = get_global_config().log_level if log_level is None else log_level
         with workflow_logging("plot", paths["log"], log_level=log_level):
             log_inputs(result_dir=source_dir, source_table=source_path, plot_kind=contract.kind)
+            if omitted:
+                LOGGER.info(
+                    "Functional enrichment plot: %d continuous annotation(s) not drawn, because enrichment has no "
+                    "binary-annotation interpretation for them; their values remain in partitioned_h2.tsv: %s.",
+                    len(omitted), ", ".join(omitted),
+                )
             if rg_heritability is not None:
                 log_inputs(h2_per_trait=rg_heritability.path, h2_source_available=rg_heritability.table is not None,
                            h2_scale="observed")

@@ -1,6 +1,6 @@
 # Plotting and Heritability-Scale Post-processing
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-01
 
 This document is the developer-facing contract for the plotting layer and the post-fit observed-to-liability-scale conversion workflow. For scientist-facing commands and interpretation, see [the plotting results manual](../../user-guide/workflows/plotting.md).
 
@@ -87,6 +87,14 @@ The cell-type input is the aggregate `partitioned-h2` root. A per-query `diagnos
 Each builder validates its required table columns and value domains.
 Missing or failed genetic-correlation and query values remain explicit in the figure.
 The dispatcher rejects raw legacy outputs, loose tables, unsupported analysis regimes, absolute or escaping metadata paths, duplicate trait pairs, and incomplete artifacts.
+
+### Continuous annotations in the functional enrichment plot
+
+Before building the functional enrichment plot, the dispatcher calls `functional_enrichment_rows()` in `_plotting/builders.py`, which removes the rows whose `category` the source metadata classifies as `quantitative` in `annotation_types`.
+Rows classified `binary` or `unknown`, and rows absent from `annotation_types`, are drawn, so results without a classification keep the earlier figure.
+The builder adds a figure note with the number of left-out annotations; the dispatcher records their names in table order in the plot metadata field `omitted_continuous_annotations` (an empty list when none) and logs them at INFO.
+When every row is continuous, `functional_enrichment_rows()` raises `LDSCInputError` before any file or directory is created.
+The source `partitioned_h2.tsv` keeps every row; rationale in [the decision record](../../decisions/2026-12-01-legacy-continuous-annotation-sums.md), decisions 8 to 10.
 
 ### Heritability annotations in `rg` plots
 

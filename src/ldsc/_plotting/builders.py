@@ -50,10 +50,61 @@ _QUANTILE_REPAIR = (" Restore the original quantile_h2.tsv table and metadata, o
                     "intended inputs.")
 
 
+def functional_enrichment_rows(table: pd.DataFrame, metadata: dict[str, Any]) -> tuple[pd.DataFrame, list[str]]:
+    """Split a functional partitioned-h2 table into drawn rows and continuous annotations left out.
+
+    Enrichment is a binary-annotation quantity: for a continuous annotation the
+    proportion of SNPs is an annotation sum over the SNP count, which can be
+    near zero or negative, so its enrichment can be extreme and would stretch
+    the shared axis. Rows whose ``category`` the result metadata classifies as
+    ``"quantitative"`` are left out; ``"binary"``, ``"unknown"`` and
+    unclassified rows are drawn. The table itself is not changed.
+
+    Returns
+    -------
+    tuple of (pandas.DataFrame, list of str)
+        The rows to draw, in table order, and the names left out, in table order.
+
+    Raises
+    ------
+    LDSCInputError
+        If ``annotation_types`` is not a mapping, or every row is continuous.
+    """
+    _require_columns(table, {"category", "enrichment", "enrichment_se"}, label="partitioned_h2.tsv")
+    annotation_types = metadata.get("annotation_types") or {}
+    if not isinstance(annotation_types, dict):
+        raise LDSCInputError(
+            "partitioned-h2 metadata field annotation_types must map annotation names to classifications."
+            " Restore the original diagnostics/metadata.json from the same partitioned-h2 run."
+        )
+    categories = table["category"].astype(str)
+    continuous = categories.map(lambda name: annotation_types.get(name) == "quantitative").to_numpy(dtype=bool)
+    omitted = categories[continuous].tolist()
+    if continuous.all():
+        listed = ", ".join(omitted[:5]) + (f", ... ({len(omitted) - 5} more)" if len(omitted) > 5 else "")
+        raise LDSCInputError(
+            f"The functional enrichment plot has no binary annotation to draw: every annotation in "
+            f"partitioned_h2.tsv is continuous ({listed}). Enrichment has no binary-annotation interpretation "
+            "for continuous annotations. Read their coefficient and coefficient_p in partitioned_h2.tsv, or "
+            "summarize one continuous annotation with ldsc quantile-h2."
+        )
+    return table.loc[~continuous].reset_index(drop=True), omitted
+
+
 def build_plot(
-    kind: str, table: pd.DataFrame, metadata: dict[str, Any], *, h2_per_trait: pd.DataFrame | None = None
+    kind: str,
+    table: pd.DataFrame,
+    metadata: dict[str, Any],
+    *,
+    h2_per_trait: pd.DataFrame | None = None,
+    omitted_annotations: Sequence[str] = (),
 ):
-    """Build one selected plot from loaded tables, including optional rg trait SNP heritability."""
+    """Build one selected plot from loaded tables, including optional rg trait SNP heritability.
+
+    ``omitted_annotations`` names the continuous annotations that
+    ``functional_enrichment_rows`` left out of a functional enrichment table;
+    the figure then carries a note with their number.
+    """
     if kind == "ld_score_regression":
         return _plot_h2_bins(table, trait_name=str(metadata.get("trait_name") or "Trait"))
     if kind == "rg_heatmap":
@@ -66,13 +117,20 @@ def build_plot(
         return _plot_rg_anchor_forest(table, trait_names, _trait_h2_labels(h2_per_trait, trait_names))
     if kind == "functional_h2_enrichment":
         _require_columns(table, {"category", "enrichment", "enrichment_se"}, label="partitioned_h2.tsv")
-        return _plot_horizontal_enrichment_bars(
+        figure, axes = _plot_horizontal_enrichment_bars(
             table["category"].astype(str).tolist(),
             pd.to_numeric(table["enrichment"], errors="coerce"),
             pd.to_numeric(table["enrichment_se"], errors="coerce"),
             title="Functional heritability enrichment",
             y_label="Functional annotation",
         )
+        if omitted_annotations:
+            count = len(omitted_annotations)
+            figure.supxlabel(
+                f"{count} continuous annotation{'s' if count > 1 else ''} not shown; see partitioned_h2.tsv",
+                fontsize=8.5, color="#666666",
+            )
+        return figure, axes
     if kind == "cell_type_query_pvalues":
         return _plot_query_pvalues(table)
     if kind == "continuous_annotation_quantile_enrichment":

@@ -433,6 +433,86 @@ def test_functional_and_quantile_enrichment_use_horizontal_bars_with_null_behind
     quantile_artifact.figure.clf()
 
 
+def _functional_result(tmp_path, annotation_types, rows):
+    metadata = {
+        "artifact_type": "partitioned_h2_result",
+        "analysis_type": "functional_category",
+        "headline_metric": "enrichment",
+        "files": {"summary": "partitioned_h2.tsv"},
+    }
+    if annotation_types is not None:
+        metadata["annotation_types"] = annotation_types
+    return _write_result(tmp_path, name="functional", filename="partitioned_h2.tsv", metadata=metadata, rows=rows)
+
+
+_FUNCTIONAL_ROWS = [
+    {"category": "Conserved", "enrichment": 2.5, "enrichment_se": 0.4},
+    {"category": "MAF_Adj_ASMC", "enrichment": -250.0, "enrichment_se": 90.0},
+    {"category": "Enhancer", "enrichment": 1.35, "enrichment_se": 0.2},
+]
+
+
+def test_functional_enrichment_leaves_out_continuous_annotations_and_reports_them(tmp_path):
+    """Continuous enrichment would stretch the axis; it is left out and reported on the figure, metadata and log."""
+    from ldsc._plotting.dispatch import plot_result
+
+    result_dir = _functional_result(
+        tmp_path,
+        {"Conserved": "binary", "MAF_Adj_ASMC": "quantitative", "Enhancer": "unknown"},
+        _FUNCTIONAL_ROWS,
+    )
+
+    artifact = plot_result(result_dir)
+
+    np.testing.assert_allclose([patch.get_width() for patch in artifact.axes.patches], [2.5, 1.35])
+    assert [label.get_text() for label in artifact.axes.get_yticklabels()] == ["Conserved", "Enhancer"]
+    notes = [text.get_text() for text in artifact.figure.texts]
+    assert any("1 continuous annotation not shown" in note and "partitioned_h2.tsv" in note for note in notes)
+    metadata = json.loads((result_dir / "plots" / "diagnostics" / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["omitted_continuous_annotations"] == ["MAF_Adj_ASMC"]
+    assert "MAF_Adj_ASMC" in (result_dir / "plots" / "diagnostics" / "plot.log").read_text(encoding="utf-8")
+    artifact.figure.clf()
+
+
+@pytest.mark.parametrize(
+    "annotation_types",
+    [
+        pytest.param({"Conserved": "unknown", "MAF_Adj_ASMC": "unknown", "Enhancer": "unknown"}, id="all-unknown"),
+        pytest.param(None, id="not-recorded"),
+    ],
+)
+def test_functional_enrichment_draws_unclassified_annotations(tmp_path, annotation_types):
+    from ldsc._plotting.dispatch import plot_result
+
+    artifact = plot_result(_functional_result(tmp_path, annotation_types, _FUNCTIONAL_ROWS))
+
+    np.testing.assert_allclose([patch.get_width() for patch in artifact.axes.patches], [2.5, -250.0, 1.35])
+    assert not any("continuous" in text.get_text() for text in artifact.figure.texts)
+    metadata = json.loads(
+        (tmp_path / "functional" / "plots" / "diagnostics" / "metadata.json").read_text(encoding="utf-8")
+    )
+    assert metadata["omitted_continuous_annotations"] == []
+    artifact.figure.clf()
+
+
+def test_functional_enrichment_without_binary_annotations_fails_before_writing(tmp_path):
+    from ldsc._plotting.dispatch import plot_result
+    from ldsc.errors import LDSCInputError
+
+    result_dir = _functional_result(
+        tmp_path,
+        {"MAF_Adj_ASMC": "quantitative", "GERP.NS": "quantitative"},
+        [
+            {"category": "MAF_Adj_ASMC", "enrichment": -250.0, "enrichment_se": 90.0},
+            {"category": "GERP.NS", "enrichment": 3.1, "enrichment_se": 0.5},
+        ],
+    )
+
+    with pytest.raises(LDSCInputError, match=r"MAF_Adj_ASMC.*GERP\.NS.*coefficient.*quantile-h2"):
+        plot_result(result_dir)
+    assert not (result_dir / "plots").exists()
+
+
 def test_cell_type_summary_is_horizontal_nominal_pvalue_scatter(tmp_path):
     from ldsc._plotting.dispatch import plot_result
 

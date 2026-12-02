@@ -1,6 +1,6 @@
 # Migrating from legacy LDSC
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-01
 
 LDSC3 implements the same method as legacy LDSC, LD score regression (LDSC), behind one `ldsc` command with subcommands and new file formats.
 Build new commands from `ldsc COMMAND --help` and the workflow pages rather than translating old ones line by line.
@@ -97,6 +97,7 @@ CHR SNP BP L2
 ```
 
 The `.l2.M` and `.l2.M_5_50` files hold headerless counts, one value for the single reference column.
+Legacy LDSC writes each value as the sum of an annotation over the reference SNPs, which is a count of SNPs for this all-ones column.
 They count the reference SNPs, which can be more numerous than the rows of the LD-score table, so do not create them by counting table rows.
 If any chromosome lacks `.l2.M`, conversion warns and records the all-SNP count as unavailable: regression with the default common-SNP counts still works, but a later `--count-kind all` fails.
 If one suite supplies both the reference and the weight LD scores, pass the same directory to `--legacy-reference-dir` and `--legacy-weight-dir` instead of copying its files.
@@ -138,6 +139,8 @@ Frequency:       SNP MAF
 Frequency files need `SNP` and exactly one usable `MAF` or `FRQ` column, and every annotation SNP needs one usable frequency match by rsID.
 The converter rebuilds the annotation counts and overlaps from the annotations and frequencies, using legacy LDSC's strict common-SNP rule (`MAF > 0.05`, or `0.05 < FRQ < 0.95`), not the inclusive threshold of new LDSC3 LD scores.
 Supplied count files are checked against this reconstruction: a missing `.l2.M` is reconstructed, a missing `.l2.M_5_50` is an error, and a conflicting count is an error.
+For a continuous annotation, such as the MAF-adjusted annotations of baselineLD v2.2, these files hold sums of annotation values rather than numbers of SNPs, so a value can be non-integer, zero or negative; conversion accepts any finite value that matches the reconstruction.
+Each annotation is classified as binary or continuous, as `ldsc ldscore` does, so `partitioned-h2` reports continuous annotations in the same way for both kinds of LD-score directory.
 The count policies are detailed in [legacy LD-score conversion](../../reference/formats/legacy-ldscores.md#counts).
 
 The reference and weight tables need not contain the same SNPs: conversion keeps their rsID intersection, and the coordinates come from the reference LD-score table.

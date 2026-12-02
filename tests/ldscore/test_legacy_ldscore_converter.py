@@ -506,3 +506,133 @@ def test_converter_parser_rejects_abbreviated_flags(capsys):
         build_parser().parse_args(["--legacy-ref", "r", "--legacy-weight-dir", "w", "--output-dir", "o"])
     assert exc.value.code == 2
     assert "--legacy-ref" in capsys.readouterr().err
+
+
+def _write_continuous_suite(
+    reference: Path, weights: Path, frequencies: Path, values: tuple[float, float]
+) -> None:
+    """Write a baseline suite with a binary ``base`` and a continuous ``cont`` annotation.
+
+    Each chromosome has a common SNP (MAF 0.10) carrying ``values[0]`` and a
+    rare SNP (MAF 0.01) carrying ``values[1]``. The legacy sums follow
+    legacy LDSC: ``.l2.M`` sums both SNPs, ``.l2.M_5_50`` sums the common one.
+    """
+    common, rare = values
+    for chrom in range(1, 23):
+        _write_text(
+            reference / f"baseline.{chrom}.l2.ldscore.gz",
+            (
+                "CHR SNP BP baseL2 contL2\n"
+                f"{chrom} rs{chrom}a {chrom * 100} 1.0 -0.4\n"
+                f"{chrom} rs{chrom}b {chrom * 100 + 10} 1.5 0.7\n"
+            ),
+        )
+        _write_text(
+            reference / f"baseline.{chrom}.annot.gz",
+            (
+                "CHR BP SNP CM base cont\n"
+                f"{chrom} {chrom * 100} rs{chrom}a 0.0 1 {common!r}\n"
+                f"{chrom} {chrom * 100 + 10} rs{chrom}b 0.1 1 {rare!r}\n"
+            ),
+        )
+        _write_text(reference / f"baseline.{chrom}.l2.M", f"2\t{common + rare!r}\n")
+        _write_text(reference / f"baseline.{chrom}.l2.M_5_50", f"1\t{common!r}\n")
+        _write_text(
+            weights / f"weights.{chrom}.l2.ldscore.gz",
+            (
+                "CHR SNP BP L2\n"
+                f"{chrom} rs{chrom}a {chrom * 100} 3.0\n"
+                f"{chrom} rs{chrom}b {chrom * 100 + 10} 4.0\n"
+            ),
+        )
+        _write_text(
+            frequencies / f"1000G.EUR.QC.{chrom}.frq.gz",
+            f"CHR SNP A1 A2 MAF NCHROBS\n{chrom} rs{chrom}a A C 0.10 1000\n{chrom} rs{chrom}b A G 0.01 1000\n",
+        )
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param((-1.25, 0.5), id="negative-sum"),
+        pytest.param((0.3, 0.45), id="positive-non-integer-sum"),
+    ],
+)
+def test_baseline_conversion_accepts_continuous_annotation_sums(tmp_path: Path, values) -> None:
+    """Legacy .l2.M/.l2.M_5_50 hold annotation sums, which a continuous annotation makes non-integer or negative."""
+    reference = tmp_path / "baseline"
+    weights = tmp_path / "weights"
+    frequencies = tmp_path / "frequencies"
+    output = tmp_path / "converted"
+    _write_continuous_suite(reference, weights, frequencies, values)
+
+    ldsc.convert_legacy_ldscores(
+        legacy_reference_dir=reference,
+        legacy_weight_dir=weights,
+        legacy_frequency_dir=frequencies,
+        output_dir=output,
+    )
+
+    common, rare = values
+    metadata = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
+    counts = {record["column"]: record for record in metadata["counts"]}
+    assert counts["baseL2"]["all_reference_snp_count"] == 44.0
+    assert counts["baseL2"]["common_reference_snp_count"] == 22.0
+    assert counts["contL2"]["all_reference_snp_count"] == pytest.approx(22 * (common + rare))
+    assert counts["contL2"]["common_reference_snp_count"] == pytest.approx(22 * common)
+    assert metadata["annotation_types"] == {"baseL2": "binary", "contL2": "quantitative"}
+    overlap = pd.read_parquet(output / "ldscore.overlap.parquet")
+    all_values = overlap.pivot(index="row_annotation", columns="col_annotation", values="overlap_all_snps")
+    common_values = overlap.pivot(index="row_annotation", columns="col_annotation", values="overlap_common_snps")
+    assert all_values.loc["baseL2", "contL2"] == pytest.approx(22 * (common + rare))
+    assert all_values.loc["contL2", "contL2"] == pytest.approx(22 * (common**2 + rare**2))
+    assert common_values.loc["baseL2", "contL2"] == pytest.approx(22 * common)
+    assert common_values.loc["contL2", "contL2"] == pytest.approx(22 * common**2)
+    assert ldsc.load_ldscore_from_dir(str(output)).annotation_types == metadata["annotation_types"]
+
+
+def test_unpartitioned_conversion_accepts_negative_common_sum(tmp_path: Path) -> None:
+    """Without .annot files the single value cannot be verified, so its sign is not checked."""
+    reference = tmp_path / "reference"
+    weights = tmp_path / "weights"
+    output = tmp_path / "converted"
+    _write_unpartitioned_suite(reference, weights)
+    for chrom in range(1, 23):
+        _write_text(reference / f"{chrom}.l2.M_5_50", "-10.5\n")
+
+    ldsc.convert_legacy_ldscores(legacy_reference_dir=reference, legacy_weight_dir=weights, output_dir=output)
+
+    metadata = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["counts"][0]["common_reference_snp_count"] == pytest.approx(22 * -10.5)
+    assert metadata["annotation_types"] == {"base": "unknown"}
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        pytest.param("1\tnan\n", "non-finite", id="non-finite"),
+        pytest.param("1\tinf\n", "non-finite", id="infinite"),
+        pytest.param("1\n", "wrong-number", id="too-few-values"),
+        pytest.param("1\t-1.25\t0\n", "wrong-number", id="too-many-values"),
+    ],
+)
+def test_baseline_conversion_rejects_malformed_legacy_sums(tmp_path: Path, content: str, problem: str) -> None:
+    reference = tmp_path / "baseline"
+    weights = tmp_path / "weights"
+    frequencies = tmp_path / "frequencies"
+    _write_continuous_suite(reference, weights, frequencies, (-1.25, 0.5))
+    bad_file = reference / "baseline.5.l2.M_5_50"
+    _write_text(bad_file, content)
+
+    with pytest.raises(LDSCInputError) as exc:
+        ldsc.convert_legacy_ldscores(
+            legacy_reference_dir=reference,
+            legacy_weight_dir=weights,
+            legacy_frequency_dir=frequencies,
+            output_dir=tmp_path / "converted",
+        )
+
+    message = str(exc.value)
+    assert str(bad_file) in message
+    assert "chromosome 5" in message
+    assert "2 finite value(s)" in message

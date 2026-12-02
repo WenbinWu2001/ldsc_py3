@@ -1,6 +1,6 @@
 # Legacy LD-Score Suite Conversion
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-01
 
 Conversion runs serially in one worker with **1 BLAS thread**, including reconstructed annotation overlap products.
 See [parallel execution](../parallel-execution.md) for native-limit verification and Python process startup.
@@ -95,6 +95,9 @@ Users who need a query/cell-type model must compute that query through the curre
 ## Counts
 
 Every converted suite requires `.l2.M_5_50` files.
+Legacy LDSC writes, for each annotation, the sum of its values over the common reference SNPs (`.l2.M_5_50`) and over all reference SNPs (`.l2.M`).
+For a binary annotation the sum is a number of SNPs; for a continuous annotation it can be non-integer, zero or negative, as for the mean-centered annotations of baselineLD v2.2.
+The converter therefore checks that each file holds one finite value per reference LD-score column and does not check the sign; the common-SNP count and all-SNP count recorded in the converted directory are these sums.
 For an unpartitioned suite, these files are the authoritative common-SNP counts because the suite does not contain the reference-SNP annotation matrix from which they could be reconstructed.
 `.l2.M` files are optional.
 When they are absent from an unpartitioned suite, the converted metadata represents the all-SNP count as missing, conversion emits a warning, and downstream regression rejects an explicit request for all-SNP counts.
@@ -236,6 +239,11 @@ JSON `NaN` is never emitted.
 For baseline conversion, the all-SNP and common-SNP overlap matrices are computed as `A.T @ A`, with the common-SNP matrix restricted by the fixed legacy frequency mask.
 Both axes are relabeled with exact LD-score names and stored as the full baseline-by-baseline block.
 Marginal counts remain annotation column sums, not overlap diagonals.
+For a continuous annotation the overlap entries are inner products of annotation values and can be negative.
+
+Baseline conversion classifies each column from the annotation values on all `.annot` rows, as `ldscore` does with `classify_annotation_values`: `binary` when every value is 0 or 1 on every chromosome, otherwise `quantitative`.
+It records the result in `annotation_types`, so `partitioned-h2` reports continuous annotations in the same way as for an `ldscore` directory.
+Unpartitioned conversion records `unknown` for `base`, because no annotation values are available to classify it.
 Baseline conversion writes no query columns or query parquet; unpartitioned conversion writes no overlap artifact.
 
 ## Related Contracts

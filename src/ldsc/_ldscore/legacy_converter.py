@@ -23,6 +23,7 @@ import pandas as pd
 from .._runtime.serial_calculation import serial_calculation
 from .._runtime.cli_help import CLIHelpFormatter, add_output_dir_argument, add_log_level_argument
 from .._runtime.workflow_logging import log_inputs, log_outputs, materializing_overwrite_guard, workflow_logging
+from .._annotation.semantics import classify_annotation_values, combine_annotation_types
 from .._core.columns import normalize_genome_build
 from .._core.snp_identity import normalize_snp_identifier_mode
 from ..config import GlobalConfig, get_global_config
@@ -282,6 +283,8 @@ def _convert_validated(
         context="legacy reference LD-score suite",
         baseline_columns=["base"],
         count_records=[count_record("baseline", "base", all_total if all_available else None, common_total)],
+        # No annotation matrix exists to classify the single column.
+        annotation_types={"base": "unknown"},
         overlap=None,
         mode=mode,
         build_hint=build_hint,
@@ -330,6 +333,7 @@ def _convert_baseline_partitioned(
     seen_weight: set[str] = set()
     seen_annotations: set[str] = set()
     seen_frequency: set[str] = set()
+    chromosome_types: list[dict[str, str]] = []
     for chrom in _CHROMS:
         annotation_path = annotation_family[chrom]
         frequency_path = frequency_family.paths[chrom]
@@ -404,6 +408,9 @@ def _convert_baseline_partitioned(
         matrix = np.empty((len(annotation), len(reference_columns)), dtype=float, order="F")
         for index, column in enumerate(reference_columns):
             matrix[:, index] = annotation[column_mapping[column]].to_numpy(dtype=float)
+        chromosome_types.append(
+            classify_annotation_values(pd.DataFrame(matrix, columns=reference_columns, copy=False))
+        )
         frequency_values = annotation_with_frequency[freq_column].to_numpy(dtype=float)
         if freq_column.upper() == "MAF":
             common_mask = frequency_values > 0.05
@@ -479,6 +486,7 @@ def _convert_baseline_partitioned(
             count_record("baseline", column, all_counts[index], common_counts[index])
             for index, column in enumerate(reference_columns)
         ],
+        annotation_types=combine_annotation_types(reference_columns, chromosome_types),
         overlap=overlap,
         mode=mode,
         build_hint=build_hint,
@@ -597,9 +605,10 @@ def build_parser() -> argparse.ArgumentParser:
     legacy.add_argument(
         '--legacy-reference-dir', required=True, metavar='DIR',
         help=(
-            'Required directory containing a complete chromosome 1-22 legacy reference LD-score suite and '
-            '.l2.M_5_50 common-SNP count files. Baseline partitioned suites also require full annotations and '
-            '--legacy-frequency-dir.'
+            'Required directory containing a complete chromosome 1-22 legacy reference LD-score suite and its '
+            '.l2.M_5_50 files, which hold each annotation\'s sum over common SNPs: a SNP count for a binary '
+            'annotation, any finite value for a continuous one. Baseline partitioned suites also require full '
+            'annotations and --legacy-frequency-dir.'
         ),
     )
     legacy.add_argument(
@@ -910,6 +919,7 @@ def _publish_conversion(
     context: str,
     baseline_columns: list[str],
     count_records: list[dict[str, object]],
+    annotation_types: dict[str, str],
     overlap: LDScoreOverlap | None,
     mode: str,
     build_hint: str | None,
@@ -948,6 +958,7 @@ def _publish_conversion(
         query_columns=[],
         count_config=dict(_COUNT_CONFIG),
         config_snapshot=GlobalConfig(snp_identifier=mode, genome_build=effective_build),
+        annotation_types=annotation_types,
         overlap=overlap,
         legacy_ldscore_conversion=provenance,
     )
@@ -1226,14 +1237,23 @@ def _join_reference_weight(
 
 
 def _read_count_vector(path: Path, expected: int, chrom: int, kind: str) -> np.ndarray:
+    """Read one legacy ``.l2.M`` or ``.l2.M_5_50`` vector: one annotation sum per LD-score column.
+
+    Legacy LDSC writes the column sums of the annotation matrix, which are SNP
+    counts only for binary annotations; a continuous annotation can sum to a
+    non-integer, zero or negative value. Only the length and finiteness are
+    checked here; baseline conversion then reconciles each value with the sum
+    rebuilt from the ``.annot`` files.
+    """
     try:
         values = np.asarray(path.read_text(encoding="utf-8").split(), dtype=float)
     except Exception as exc:
         raise LDSCInputError(f"Could not parse legacy {kind} count file '{path}' on chromosome {chrom}: {exc}") from exc
-    if values.size != expected or not np.isfinite(values).all() or (values < 0).any():
+    if values.size != expected or not np.isfinite(values).all():
         raise LDSCInputError(
-            f"Legacy {kind} count file '{path}' on chromosome {chrom} must contain {expected} finite, "
-            f"nonnegative value(s); observed {values.tolist()}."
+            f"Legacy {kind} count file '{path}' on chromosome {chrom} must contain {expected} finite value(s), "
+            f"one annotation sum per reference LD-score column; observed {values.tolist()}. "
+            "Restore the file from the same legacy release as the reference LD scores."
         )
     return values
 

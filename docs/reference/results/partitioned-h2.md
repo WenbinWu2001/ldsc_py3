@@ -1,6 +1,6 @@
 # Partitioned-Heritability Result Columns
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-01
 
 TODO: add an example output file str.
 
@@ -28,7 +28,10 @@ only in which rows appear (baseline annotations vs. queries) and the default sor
 Annotation-specific LD scores, not the overlap matrix, identify the fitted coefficients and their jackknife uncertainty.
 The current command still consumes the overlap matrix to retain the legacy numerical `prop_snps`, `prop_h2`, and `enrichment` summaries.
 When any fitted annotation is continuous, the log names it and warns that those weighted summaries do not have the ordinary binary-annotation interpretation; the numerical values are not replaced with `NaN`.
-Classification does not alter fitting or any result value.
+For a continuous annotation $C$, $M_C$ is the sum of its annotation values, which can be near zero or negative, so its own `prop_snps` and `enrichment` can be extreme or negative; they are kept for parity with legacy LDSC.
+The `prop_h2` and `enrichment` of a binary annotation remain valid in a model that also contains continuous annotations, because $M_j$ cancels in $\sum_j (O_{Cj}/M_j)\,\mathrm{prop}_j$, unless a continuous annotation sums to exactly zero.
+The classification comes from `annotation_types` in the LD-score directory, written by `ldscore` and by `convert-legacy-ldscores`.
+It does not alter fitting or any numerical result; it decides the `overlap_annot` flag below and which rows the [functional enrichment plot](../../user-guide/workflows/plotting.md) draws.
 Use [continuous-annotation quantile heritability](quantile-h2.md) for a post-fit magnitude summary.
 
 ## `partitioned_h2.tsv`
@@ -51,7 +54,7 @@ regression outputs (so `total_h2_obs`/`samp_prev`/`*_se` match across commands).
 | `coefficient_se` | Jackknife standard error for `coefficient`. |
 | `coefficient_z` | `coefficient / coefficient_se`. |
 | `coefficient_p` | **One-sided** normal p-value testing `coefficient > 0` (does this annotation add heritability beyond the baseline?). |
-| `overlap_annot` | Whether the fitted model's annotations overlap (any off-diagonal of $O$ > 0). With a `base` (all-ones) annotation this is effectively always true. |
+| `overlap_annot` | Whether two annotations of the fitted model share SNPs: any off-diagonal entry of $O$ greater than 0 between two annotations not classified as continuous (`binary` or `unknown` in `annotation_types`). Continuous annotations are left out because their entries of $O$ are inner products of annotation values, not numbers of shared SNPs. With a `base` (all-ones) annotation and another binary annotation this is effectively always true. |
 | `total_h2_obs` | **Observed-scale total** heritability of the fitted model. Constant across one model's rows: in the functional regime every row shares the single joint fit; in the cell-type regime each query row carries its own `baseline + query` model's total. This is the reference denominator for reading the `category_h2_*` columns. Matches the `h2` command's `total_h2_obs`. |
 | `total_h2_obs_se` | Jackknife standard error for `total_h2_obs`. |
 | `total_h2_liab` | **Liability-scale** total heritability: `total_h2_obs` times the observed-to-liability factor $c(P, K)$ for sample prevalence $P$ (`samp_prev`) and population prevalence $K$ (`pop_prev`). `NaN` unless both `--samp-prev` and `--pop-prev` are supplied. |

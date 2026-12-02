@@ -492,8 +492,13 @@ def summarize_partitioned_h2(
         dataset.reference_snp_count_totals[dataset.count_key_used_for_regression], dtype=np.float64
     )
     m_tot = overlap.total_common_reference_snps if use_common else overlap.total_all_reference_snps
+    # Only annotations known to be continuous are left out of the overlap flag;
+    # binary and unclassified ("unknown") annotations count.
+    flag_columns = np.array(
+        [dataset.annotation_types.get(column) != "quantitative" for column in dataset.retained_ld_columns], dtype=bool
+    )
     table = overlap_aware_category_table(
-        hsq, model_overlap, m_annot, float(m_tot), dataset.retained_ld_columns
+        hsq, model_overlap, m_annot, float(m_tot), dataset.retained_ld_columns, overlap_flag_columns=flag_columns
     )
     c = (
         float(reg.liability_conversion_factor(samp_prev, pop_prev))

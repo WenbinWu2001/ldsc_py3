@@ -34,6 +34,9 @@ class RegressionDataset:
     One trait name marks an h2 dataset with ``Z`` and ``N``; two mark an rg
     pair with ``Z1``, ``N1``, ``Z2`` and ``N2``, trait 2 already harmonized to
     trait 1. ``ldscore_overlap`` lets either fit apply the collinearity check.
+    ``annotation_types`` copies the LD-score directory's classification
+    (``"binary"``, ``"quantitative"`` or ``"unknown"`` per LD-score column);
+    partitioned-h2 uses it only for the ``overlap_annot`` flag.
     An rg pair also counts the SNPs that harmonization dropped:
     ``dropped_orientation_unknown_rows`` are A/T or C/G SNPs, one SNP in both
     traits whose strand, and so the sign of its statistic, cannot be aligned;
@@ -52,6 +55,7 @@ class RegressionDataset:
     effective_snp_identifier: str = DEFAULT_SNP_IDENTIFIER
     identity_downgrade_applied: bool = False
     ldscore_overlap: "LDScoreOverlap | None" = None
+    annotation_types: dict[str, str] = field(default_factory=dict)
     dropped_orientation_unknown_rows: int = 0
     dropped_incompatible_allele_rows: int = 0
 

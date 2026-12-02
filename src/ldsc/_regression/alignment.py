@@ -305,6 +305,7 @@ def _prepare_h2_inputs(
         effective_snp_identifier=identifier_mode,
         identity_downgrade_applied=identity.downgrade_applied,
         ldscore_overlap=ldscore_result.overlap,
+        annotation_types=dict(ldscore_result.annotation_types),
     )
     dataset.validate()
     # Baseline variances do not depend on the query, so every model reuses them.
@@ -450,6 +451,7 @@ def _rg_dataset(
         effective_snp_identifier=identifier_mode,
         identity_downgrade_applied=identity.downgrade_applied,
         ldscore_overlap=ldscore_result.overlap,
+        annotation_types=dict(ldscore_result.annotation_types),
         dropped_orientation_unknown_rows=drops[0],
         dropped_incompatible_allele_rows=drops[1],
     )

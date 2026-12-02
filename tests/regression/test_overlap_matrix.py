@@ -167,7 +167,7 @@ def test_overlap_aware_category_table_matches_legacy_and_augments():
         n_annot=3, prop=prop, prop_cov=prop_cov, coef=coef, coef_cov=coef_cov,
         coef_se=np.sqrt(np.diag(coef_cov)), n_blocks=200, cat=cat, cat_se=cat_se,
     )
-    table = overlap_aware_category_table(hsq, O, M, M_tot, names)
+    table = overlap_aware_category_table(hsq, O, M, M_tot, names, overlap_flag_columns=np.ones(3, dtype=bool))
 
     ps, ph, phse, en, ense, enp = _legacy_overlap_reference(prop, prop_cov, coef, coef_cov, 200, O, M, M_tot)
     np.testing.assert_allclose(table["prop_snps"], ps)
@@ -199,7 +199,9 @@ def test_overlap_aware_hand_example_disjoint_plus_base():
         coef=coef, coef_cov=np.eye(3) * 1e-6, coef_se=np.full(3, 1e-3),
         n_blocks=200, cat=cat, cat_se=np.full(3, 1e-3),
     )
-    table = overlap_aware_category_table(hsq, O, M, M_tot, names).set_index("category")
+    table = overlap_aware_category_table(
+        hsq, O, M, M_tot, names, overlap_flag_columns=np.ones(3, dtype=bool)
+    ).set_index("category")
     # h2_tot = sum M*coef = 3*1 + 3*2 = 9 ; prop_h2[A] = (3*0 + 3*1 + 0*2)/9 = 3/9
     assert abs(float(table.loc["A", "prop_h2"]) - (3 / 9)) < 1e-9
     assert abs(float(table.loc["Bcat", "prop_h2"]) - (6 / 9)) < 1e-9
@@ -262,3 +264,35 @@ def test_model_collinearity_error_none_when_well_conditioned():
     from ldsc._regression.overlap_model import model_collinearity_error
     X = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
     assert model_collinearity_error(X, ["a", "b"], np.eye(2), threshold=1e5) is None
+
+
+def _two_binary_one_continuous_table(binary_overlap: float):
+    """Fit-free table for binary A and B and a continuous c whose cross-products with A and B differ in sign."""
+    from types import SimpleNamespace
+    from ldsc._regression.overlap_model import overlap_aware_category_table
+
+    names = ["A", "B", "c"]
+    M = np.array([3.0, 3.0, -0.8])
+    O = np.array([[3.0, binary_overlap, -2.5],
+                  [binary_overlap, 3.0, 1.7],
+                  [-2.5, 1.7, 4.2]])
+    coef = np.array([1.0, 2.0, 0.5])
+    hsq = SimpleNamespace(
+        n_annot=3, prop=np.array([[0.3, 0.6, 0.1]]), prop_cov=np.eye(3) * 1e-6,
+        coef=coef, coef_cov=np.eye(3) * 1e-6, coef_se=np.full(3, 1e-3),
+        n_blocks=200, cat=M * coef, cat_se=np.full(3, 1e-3),
+    )
+    return overlap_aware_category_table(
+        hsq, O, M, 6.0, names, overlap_flag_columns=np.array([True, True, False])
+    )
+
+
+def test_overlap_flag_ignores_continuous_cross_products_when_binary_annotations_are_disjoint():
+    """A continuous column's O_ij is an inner product, not shared SNPs, so it cannot set overlap_annot."""
+    table = _two_binary_one_continuous_table(binary_overlap=0.0)
+    assert not table["overlap_annot"].any()
+
+
+def test_overlap_flag_is_set_when_two_binary_annotations_share_snps():
+    table = _two_binary_one_continuous_table(binary_overlap=1.0)
+    assert table["overlap_annot"].all()

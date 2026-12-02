@@ -31,7 +31,9 @@ _LEGACY_OVERLAP_COLUMNS = {
 }
 
 
-def overlap_aware_category_table(hsq, overlap_matrix, m_annot, m_tot, category_names) -> pd.DataFrame:
+def overlap_aware_category_table(
+    hsq, overlap_matrix, m_annot, m_tot, category_names, *, overlap_flag_columns
+) -> pd.DataFrame:
     """Legacy overlap-aware annotation table plus LDSC3 augmentation columns, in the partitioned-h2 column names.
 
     The overlap-aware columns are produced verbatim by the ported
@@ -41,6 +43,12 @@ def overlap_aware_category_table(hsq, overlap_matrix, m_annot, m_tot, category_n
     and appends the one-sided ``coefficient_p`` (``H1: coefficient > 0``), the
     conditional ``category_h2_obs`` / ``category_h2_obs_se`` (from ``hsq.cat`` /
     ``hsq.cat_se``), and a per-model ``overlap_annot`` flag.
+
+    ``overlap_flag_columns`` is a Boolean array over ``category_names``. The
+    ``overlap_annot`` flag is true when two flagged annotations have a positive
+    off-diagonal overlap. For binary annotations that overlap counts shared
+    SNPs; for a continuous annotation it is an inner product of annotation
+    values, so the caller leaves continuous annotations unflagged.
     """
     overlap_matrix = np.asarray(overlap_matrix, dtype=np.float64)
     table = numeric_overlap_table(reg.Hsq._overlap_output(
@@ -57,7 +65,8 @@ def overlap_aware_category_table(hsq, overlap_matrix, m_annot, m_tot, category_n
     table["coefficient_p"] = stats.norm.sf(z)
     table["category_h2_obs"] = np.ravel(hsq.cat).astype(np.float64)
     table["category_h2_obs_se"] = np.ravel(hsq.cat_se).astype(np.float64)
-    off_diagonal = overlap_matrix.copy()
+    flagged = np.asarray(overlap_flag_columns, dtype=bool)
+    off_diagonal = overlap_matrix[np.ix_(flagged, flagged)]
     np.fill_diagonal(off_diagonal, 0.0)
     table["overlap_annot"] = bool(np.any(off_diagonal > 0))
     return table

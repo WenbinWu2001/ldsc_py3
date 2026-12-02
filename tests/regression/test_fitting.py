@@ -319,6 +319,43 @@ class FittingTest(RegressionFixtures, unittest.TestCase):
         with self.assertRaises(LDSCInputError):
             fitting._raise_on_model_collinearity(dataset, x)
 
+    def test_partitioned_overlap_flag_uses_only_annotations_not_classified_continuous(self):
+        """base and query share 8 SNPs; the flag counts that overlap unless query is continuous."""
+        def summary_for(annotation_types):
+            dataset = RegressionDataset(
+                merged=pd.DataFrame({"SNP": ["rs1", "rs2", "rs3"], "Z": [1.0, 1.5, 2.0],
+                                     "N": [1000.0] * 3, "regression_ld_scores": [1.0] * 3}),
+                ref_ld_columns=["base", "query"],
+                weight_column="regression_ld_scores",
+                reference_snp_count_totals={"common_reference_snp_counts": np.array([10.0, 30.0])},
+                count_key_used_for_regression="common_reference_snp_counts",
+                retained_ld_columns=["base", "query"],
+                dropped_zero_variance_ld_columns=[],
+                trait_names=["trait"],
+                ldscore_overlap=LDScoreOverlap.from_contribution(
+                    OverlapContribution(
+                        baseline_block_all=np.array([[10.0, 8.0]]), baseline_block_common=np.array([[10.0, 8.0]]),
+                        query_diagonal_all=np.array([30.0]), query_diagonal_common=np.array([30.0]),
+                        n_all=40, n_common=40,
+                    ),
+                    ["base"], ["query"],
+                ),
+                annotation_types=annotation_types,
+            )
+            hsq = mock.Mock(
+                tot=np.array([0.8]), tot_se=np.array([0.08]), coef=np.array([0.2, 0.5]),
+                coef_cov=np.diag([0.01, 0.04]), coef_se=np.array([0.1, 0.2]), cat=np.array([0.2, 0.6]),
+                cat_se=np.array([0.02, 0.06]), prop=np.array([0.25, 0.75]), prop_cov=np.diag([0.0009, 0.0081]),
+                prop_se=np.array([0.03, 0.09]), enrichment=np.array([1.0, 1.0]), n_blocks=200, n_annot=2,
+            )
+            return fitting.summarize_partitioned_h2(hsq, dataset, ["base", "query"])
+
+        self.assertFalse(summary_for({"base": "binary", "query": "quantitative"})["overlap_annot"].any())
+        self.assertTrue(summary_for({"base": "binary", "query": "binary"})["overlap_annot"].all())
+        # Unclassified annotations keep the earlier behaviour.
+        self.assertTrue(summary_for({"base": "unknown", "query": "unknown"})["overlap_annot"].all())
+        self.assertTrue(summary_for({})["overlap_annot"].all())
+
     def test_partitioned_full_summary_uses_canonical_column_order_and_enrichment_p(self):
         dataset = RegressionDataset(
             merged=pd.DataFrame(

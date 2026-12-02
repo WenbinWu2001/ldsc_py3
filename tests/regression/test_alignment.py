@@ -32,6 +32,15 @@ class AlignmentTest(RegressionFixtures, unittest.TestCase):
         )
         self.assertEqual(dataset.config_snapshot, GlobalConfig(snp_identifier="rsid"))
 
+    def test_build_dataset_carries_ldscore_annotation_types(self):
+        runner = RegressionRunner(GlobalConfig(snp_identifier="rsid"), RegressionConfig())
+        types = {"base": "binary", "query1": "quantitative", "query2": "binary"}
+        result = replace(self.make_ldscore_result(), annotation_types=types)
+
+        dataset = runner.build_dataset(self.make_sumstats_table(), result, query_columns=["query2"])
+
+        self.assertEqual(dataset.annotation_types, types)
+
     def test_build_dataset_baseline_only_ignores_unused_misaligned_query_table(self):
         runner = RegressionRunner(GlobalConfig(snp_identifier="rsid"), RegressionConfig())
         result = self.make_ldscore_result()

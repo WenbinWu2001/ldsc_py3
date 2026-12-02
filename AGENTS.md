@@ -4,7 +4,7 @@
 
 # LDSC Package Guidance
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-01
 
 This repository, `ldsc_py3_restructured`, develops the distributable scientific Python package `ldsc` (distribution version `2.0b0`), with source under `src/ldsc/`.
 
@@ -67,9 +67,8 @@ pytest
   Build capabilities incrementally on working end-to-end behavior, make durable architectural choices, and avoid disposable stopgaps.
 - Prefer established libraries and proven patterns that reduce complexity; examine existing dependency documentation/types before assuming a capability is absent or adding a dependency.
   Ask for guidance if correct library use cannot be established.
-- For changes beyond a several-line localized edit, discover repository facts and use `grilling`, `grill-me`, or `grill-with-docs` to resolve all non-trivial ambiguities before coding.
+- For changes beyond a several-line localized edit, discover repository facts and use `grilling` to resolve all non-trivial ambiguities before coding.
   For significant work, list important decisions and design details and obtain explicit design confirmation before implementation, including public API/file-format changes.
-  Use `grill-me` for requests to keep asking; use `grill-with-docs` when authorized decision recording is wanted.
 - After design confirmation and implementation authorization, use `tdd` for observable behavior with a stable test seam.
   Write the failing test first; numerical checks need known values, convergence properties, or reference implementations.
   Documentation-only work, exploratory analysis, and tests without meaningful signal follow the skill's exclusions and require appropriate concrete verification instead.
@@ -174,7 +173,7 @@ These rules apply only when a review is requested; they do not require an extra 
 | `docs/dev/design/`, `docs/dev/guidelines/` | Implemented design guides (memory and CPU, configuration, plotting) and contributor writing rules (CLI help, user docs). |
 | `docs/dev/DOCS_VOCABULARY.md` | The one glossary: names, approved terms with identifiers and symbols, rules for writers, and proposed terms; the established terminology home for `domain-modeling` and decision records. |
 | `docs/specs/`, `docs/plans/` | Temporary folders for in-flight design specifications and implementation plans only. Once the work is implemented, put the contract, and any rationale that protects a non-obvious constraint, into the live page under `docs/reference/`, `docs/dev/`, or `docs/user-guide/`, then delete the spec and plan. |
-| `docs/decisions/` | Only when the user explicitly asks to record a decision: a standalone `grill-with-docs` decision record with confirmed rationale (currently none). Otherwise record each consequence, with any rationale that protects a non-obvious constraint, in the live page; keep terminology in `docs/dev/DOCS_VOCABULARY.md`, and use ADR format only under `domain-modeling` criteria. |
+| `docs/decisions/` | Only when the user explicitly asks to record a decision: a standalone `grilling` decision record with confirmed rationale and `orphan: true` front matter (currently `docs/decisions/2026-12-01-legacy-continuous-annotation-sums.md`). Otherwise record each consequence, with any rationale that protects a non-obvious constraint, in the live page; keep terminology in `docs/dev/DOCS_VOCABULARY.md`, and use ADR format only under `domain-modeling` criteria. |
 | `status.md` | Authorized current work, constraints, blockers, next steps; refresh in place and link decisions/evidence. |
 | `history.md` | Authorized meaningful events, appended chronologically with dates; consult on demand, not automatically at startup. |
 | `lessons.md` | After a repeated mistake (two or more) or an investigated non-obvious bug, append summary/root cause/correction; create on the first qualifying entry, skipping trivial slips. |
@@ -182,7 +181,7 @@ These rules apply only when a review is requested; they do not require an extra 
 | `docs/dev/validation/` | Validation evidence: summarize durable measurements here (for example `performance.md`) or inline in the host reference or developer page, with date, revision, and limits; keep raw logs, fixtures, and probe scripts out of `docs/`. The audits, specs, plans, and archive removed on 2026-10-26 remain in git history at `479fc4d`. |
 
 - Use `project-state` only for useful, authorized status/history updates: these destinations do not authorize completion logs, writes during read-only work/side conversations, or empty-file creation.
-  `docs/decisions/` holds decision records only when the user asks for one (currently none); `status.md` exists, while `history.md` remains a convention, currently absent.
+  `docs/decisions/` holds decision records only when the user asks for one (currently one); `status.md` exists, while `history.md` remains a convention, currently absent.
   Their use does not bypass lessons or decision-recording rules.
 - Anchor substantive workflow/scientific explanations to code paths and lines or functions/classes, and document/paper claims to sections, tables, figures, or appendices.
   Legacy comparisons must cite both implementations, using the legacy repository below.

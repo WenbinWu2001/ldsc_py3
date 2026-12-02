@@ -1,6 +1,6 @@
 # Artifact Metadata Field Inventory
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-01
 
 Munged data filenames use the filesystem-safe trait label when supplied: `<trait>.parquet` and optional `<trait>.sumstats.gz`. The `sumstats.parquet` and `sumstats.gz` names below describe runs without a trait label. See [munging output artifacts](../munge-sumstats.md#output-artifacts) for naming and overwrite rules.
 
@@ -273,11 +273,11 @@ Embedding the matrix in `metadata.json` was rejected because it would reach tens
 | `chromosomes` | Chromosome labels represented in the output. | Reporting/navigation. |
 | `baseline_columns` | Ordered baseline annotation LD-score columns. | Required to assemble regression covariates. |
 | `query_columns` | Ordered query annotation LD-score columns. | Required for `partitioned-h2` query selection. |
-| `counts` | Per-annotation count records, keyed by name: `group`, `column`, `all_reference_snp_count` and, when common-SNP counts are available, `common_reference_snp_count`. Regression uses the all-SNP count when the common-SNP count is absent. | Required for regression count vectors. |
+| `counts` | Per-annotation count records, keyed by name: `group`, `column`, `all_reference_snp_count` (`null` when unavailable, as for an unpartitioned legacy suite missing `.l2.M` files) and, when common-SNP counts are available, `common_reference_snp_count`. For a continuous annotation each count is the sum of its annotation values and can be non-integer, zero or negative. Regression uses the count kind that `--count-kind` requests (`common` by default) and stops before fitting when that kind is missing; the other kind is never substituted. | Required for regression count vectors; values must be finite. |
 | `count_config` | Common-SNP count settings `common_reference_snp_maf_min` (default 0.05) and `common_reference_snp_maf_operator`, the actual threshold operator (`>=` for native LDSC3 computation; strict `>` for legacy LDSC conversion). | Required, with a finite numeric threshold and a text operator; checked against overlap metadata. |
 | `overlap_config` | Overlap-matrix provenance: `total_all_reference_snps`, `total_common_reference_snps`, `common_maf_min`, `common_maf_operator`, `stored_block`. `null` for single-annotation runs that write no overlap matrix. | A JSON object or `null`; required when `files.overlap` is declared, with a positive finite `total_all_reference_snps` and a `total_common_reference_snps` that is `null` or a number from 0 to `total_all_reference_snps`. Provides `M_tot` and the all-SNP and common-SNP definitions for overlap-aware `partitioned-h2`. |
 | `snp_universe_policy` | `ld_reference_universe` (`ref_panel_snps_file`, the explicit reference-panel restriction or `null`, and `retained_snp_count`, the reference SNPs on the annotation SNP grid; `diagnostics/reference_snp_funnel.tsv` records how they were selected) and `regression_rows_and_weights` (regression-SNP selection, region exclusions, and counts before and after exclusion). Indexed runs record the policy the gene LD-score index stored at build time. | Scientific provenance; ignored by regression. |
-| `annotation_types` | Per-column `binary` or `quantitative` classification. Indexed runs record the baseline classification the gene LD-score index stored at build time, and `binary` for `gene_control` and the gene-list queries. | Interpretation and logging only; never changes fitting. |
+| `annotation_types` | Per-column `binary` or `quantitative` classification. Indexed runs record the baseline classification the gene LD-score index stored at build time, and `binary` for `gene_control` and the gene-list queries. `convert-legacy-ldscores` classifies baseline columns from the `.annot` values and records `unknown` for the single column of an unpartitioned suite. | Never changes fitting or numerical results. Drives the continuous-annotation warning of `partitioned-h2`, its `overlap_annot` flag (only annotations not classified `quantitative` count) and the rows drawn by the functional enrichment plot. |
 | `n_baseline_rows` | Number of rows in the baseline parquet table. | Reporting. |
 | `n_query_rows` | Genome-wide SNP row count shared by every query batch file, or zero without queries. | Reporting. |
 | `row_group_layout` | Row-group strategy. | Reporting/technical provenance. |
@@ -461,6 +461,7 @@ Per-pair metadata also records `effective_two_step_cutoff` (as for [`h2`](#h2); 
 | `source_table` | Source-relative numerical table plotted. | Provenance. |
 | `files.plot` | Fixed PNG filename relative to the plot root. | Locates the figure. |
 | `uncertainty` | Uncertainty convention used by the selected plot. | Interpretation. |
+| `omitted_continuous_annotations` | Functional `partitioned-h2` enrichment plots only: names, in table order, of the annotations classified `quantitative` in the source `annotation_types` and therefore not drawn; an empty list when none. | Shows which rows of `partitioned_h2.tsv` the figure leaves out. |
 | `heritability_annotations` | `rg` plots only: source-relative `source_table` (null if undeclared), `source_available`, `scale=observed`, `estimate_column=total_h2_obs`, `se_column=total_h2_obs_se`, `uncertainty=block_jackknife_standard_error`, and `missing_label=failed`. A declared missing file retains its path and has `source_available=false`. | Provenance and interpretation of the heatmap diagonal or anchor annotations; see [the plotting contract](../../dev/design/plotting.md#heritability-annotations-in-rg-plots). |
 | `created_at` | UTC creation timestamp. | Audit only. |
 

@@ -158,6 +158,11 @@ To use such an input as the anchor, pass its new label or its path to `--anchor-
 `--prevalence-manifest` matches the original munged names, so it cannot be used with inputs that share a name; use the ordered `--samp-prev` and `--pop-prev` lists instead (see [liability-scale conversion](liability-scale.md)).
 If a trait name contains `@` and equals one of the generated labels, `rg` stops and asks you to munge one input again with a distinct `--trait-name`.
 
+## Run time and memory
+
+Three traits (three pairs) took 22 seconds, with a peak memory of 2.1 GiB ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)); 15 minutes and 4 GB is ample at this size.
+The number of pairs grows with the square of the number of traits, and each trait's prepared summary statistics stay in memory; see the [many-trait measurement](../../dev/validation/performance.md#genetic-correlation-across-many-traits) before planning a large panel.
+
 ## Options you may change
 
 | Option | Default and purpose |

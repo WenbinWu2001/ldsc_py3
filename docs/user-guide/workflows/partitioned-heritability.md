@@ -259,6 +259,11 @@ See [query failures](../../reference/results/partitioned-h2.md#query-failures-an
 
 `--count-kind`, `--intercept-h2`, `--chisq-max`, `--num-blocks`, `--summary-sort-by` and `--allow-identity-downgrade` are described in [regression options](../../reference/regression-options.md) and `ldsc partitioned-h2 --help`.
 
+## Run time and memory
+
+A baseline-only fit of 53 annotations took 31 seconds for three traits together, with a peak memory of 3.4 GiB ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)); 15 minutes and 8 GB is ample.
+With query annotations, each query is a separate fit; for the time of the whole workflow, including the LD scores, see [cell-type enrichment](cell-type-enrichment.md#run-time-and-memory), and for fitting many queries with several workers, see the [regression measurements](../../dev/validation/performance.md#partitioned-heritability-regression).
+
 ## Caveats
 
 - Query annotations require explicit baseline annotations.

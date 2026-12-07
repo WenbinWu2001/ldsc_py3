@@ -1,6 +1,6 @@
 # Create reusable SNP annotations
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 `ldsc annotate` projects BED intervals or gene lists onto an annotation SNP grid and writes reusable annotation files (`.annot.gz`), one query annotation per BED file or gene list.
 `ldsc ldscore` reads BED files and gene lists itself, so this step is optional for query annotations; use it when you want annotation files on disk to inspect, share or reuse across LD-score runs.
@@ -219,5 +219,7 @@ A missing output directory is created.
 `annotate` runs serially; it reads inputs in bounded chunks and writes chromosome by chromosome, keeping its intermediate files under the output directory.
 Released memory may not show as a drop in the process's resident memory right away.
 Direct `ldscore` additionally offers chromosome workers and query batches for large pathway collections ([Calculate LD scores](ld-scores.md#many-query-annotations-and-workers)).
+
+Annotating 10, 100 and 500 gene lists over the 22 autosomes took 5.4, 8.9 and 18.8 minutes on one CPU core, with a peak memory of 0.5 GiB ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)); a Slurm request of 1 hour and 2 GB covers these sizes.
 
 For the Python API, see [Python usage](../python-usage.md#annotations).

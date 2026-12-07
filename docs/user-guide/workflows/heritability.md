@@ -143,6 +143,10 @@ The defaults follow the published LDSC settings; change them only for a specific
 `h2` fits every baseline LD-score column in the directory; with more than one, it fits a multi-annotation model, which uses the $\chi^2$ cap and no two-step estimator.
 What each setting does to the estimator is explained in [regression options](../../reference/regression-options.md#2-h2--single-trait-heritability); every option is listed in the [command-line reference](../../reference/cli.md#ldsc-h2).
 
+## Run time and memory
+
+Fitting three traits one after another took 38 seconds in total, with a peak memory of 1.2 GiB ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)); 15 minutes and 4 GB per run is ample.
+
 ## Caveats
 
 - Summary statistics and LD scores built on different genome builds or SNP identifier modes are rejected before fitting; rebuild the mismatched input rather than forcing a match.

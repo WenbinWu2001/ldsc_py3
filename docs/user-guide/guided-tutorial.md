@@ -17,6 +17,17 @@ It follows the main path only; each section links to the workflow page that cove
 Analyses 1 and 2 share the same unpartitioned LD scores.
 Analysis 3 computes its own LD scores with baseline and query annotations.
 
+Measured run time and peak memory of each stage, with the 1000 Genomes Phase 3 EUR PLINK reference panel on one CPU core, and a suggested starting Slurm request of about twice those values ([performance measurements](../dev/validation/performance.md#workflow-steps-at-tutorial-scale)):
+
+| Stage | Measured | Suggested request |
+| --- | --- | --- |
+| Munge summary statistics, three traits | 2 min, 1.3 GiB | 15 min, 4 GB |
+| Unpartitioned LD scores | 31 min, 2.1 GiB; with `--workers 8`, 7 min, 8.4 GiB | 1 h, 4 GB; with `--workers 8`, 30 min, 16 GB |
+| `h2` or `rg` | under 1 min, 2.1 GiB | 15 min, 4 GB |
+| Baseline-plus-query LD scores and `partitioned-h2` | 48 min, 2.7 GiB (10 gene lists as query annotations) | 2 h, 8 GB |
+
+The R² matrix route used below was not timed.
+
 ## Before you begin
 
 Install LDSC3 as described in [installation](installation.md), then activate the environment:

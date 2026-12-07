@@ -1,6 +1,6 @@
 # Performance Measurements
 
-Last updated on: 2026-10-30
+Last updated on: 2026-12-07
 
 This page records the measurements behind the package's resource guidance, each with its date, revision and limits.
 The raw reports and probe scripts are kept outside the repository; the summaries below are the in-repository record.
@@ -42,6 +42,28 @@ A workload-specific four-worker result from the same pilot does not change the d
 
 These pilots do not establish LD-score scaling across chromosomes, genome-wide memory needs, or representative input and output performance on HPC storage.
 The initial Arrow CPU and I/O thread defaults have not been validated on representative HPC storage.
+
+## Workflow steps at tutorial scale
+
+The legacy LDSC comparison benchmark timed every step of the tutorial workflow with LDSC3 defaults on the Longleaf cluster (AMD EPYC 9654 nodes) between 2026-11-18 and 2026-11-20, at revision `31becac9`.
+It used the 1000 Genomes Phase 3 EUR PLINK reference panel (489 individuals) with `--snp-identifier rsid` and `--ld-wind-cm 1`, summary statistics for `scz2022`, `mdd2025` and `adhd2019`, and the 53 baseline_v1.2 annotations.
+Each cell is the median wall time over complete replicate jobs, with the median peak anonymous memory (file cache excluded) in parentheses.
+One worker ran on one core; eight workers ran with `--workers 8` on 16 logical CPUs.
+
+| Step | One worker | Eight workers |
+| --- | --- | --- |
+| `munge-sumstats`, 3 traits | 2.06 min (1.33 GiB) | – |
+| `annotate`, 10, 100 and 500 gene lists | 5.42, 8.92 and 18.77 min (0.48 to 0.50 GiB) | – |
+| `ldscore`, unpartitioned | 31.08 min (2.07 GiB) | 6.86 min (8.35 GiB) |
+| `ldscore`, 53 baseline annotations | 34.63 min (2.38 GiB) | 7.61 min (8.10 GiB) |
+| `h2`, 3 traits | 38 s (1.24 GiB) | – |
+| `rg`, 3 traits (3 pairs) | 22 s (2.09 GiB) | – |
+| `partitioned-h2`, baseline only, 3 traits | 31 s (3.35 GiB) | – |
+| Cell-type enrichment with 10, 100 and 500 gene lists: one `ldscore` for the baseline and query annotations, then `partitioned-h2` for 3 traits | 48.19 min, 41.30 min and 3.22 h (2.72 to 3.20 GiB) | 100 gene lists: 13.15 min (9.36 GiB) |
+
+The user guide suggests starting Slurm requests of about twice these times and peak memory, rounded up.
+These runs did not measure the R² matrix route, `chr_pos` SNP identifier modes, other reference panels or many-trait `rg`, and the 10-gene-list cell-type run took longer than the 100-gene-list run, which shows the size of run-to-run and node-to-node variation.
+The full benchmark report, with ranges, replicate counts and the legacy LDSC comparison, is kept outside the repository.
 
 ## Partitioned heritability regression
 

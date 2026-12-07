@@ -1,6 +1,6 @@
 # Munge summary statistics
 
-Last updated on: 2026-11-17
+Last updated on: 2026-12-07
 
 `ldsc munge-sumstats` converts raw summary statistics into munged summary statistics for LDSC3.
 See the [`munge-sumstats` reference](../../reference/munge-sumstats.md) for the full workflow and output contract.
@@ -109,6 +109,11 @@ After success, stdout and the log show a `Munge-sumstats summary:` block at ever
 When no INFO or frequency column is selected, the block states that the default `--info-min` 0.9 or `--maf-min` 0.01 filter was not applied; an explicit `--info-min` or `--maf-min` without its column stops the run instead.
 The `sumstats.parquet` footer keeps the same record in `ldsc:qc_info_min` and `ldsc:qc_maf_min`, empty for a filter that was not applied.
 It names the restriction and selected mapping method and reports mapping input, mapped/retained, dropped rows, and drop reasons. Whole-run row totals and exclusive per-stage drops are separate: `sumstats_snps` counts keep-list removals, `liftover` counts mapping removals, and `identity` counts final identity cleanup. Mapping input excludes rows already removed by earlier QC or the keep-list. The dropped-SNP sidecar covers liftover and identity removals, not every QC stage. See [count interpretation](../../reference/munge-sumstats.md#liftover-rules).
+
+## Run time and memory
+
+Munging the summary statistics of three psychiatric GWAS (`scz2022`, `mdd2025` and `adhd2019`) took 2.1 minutes in total on one CPU core, with a peak memory of 1.3 GiB ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)).
+A Slurm request of 15 minutes and 4 GB per trait is a generous starting point.
 
 ## Override column-name inference
 

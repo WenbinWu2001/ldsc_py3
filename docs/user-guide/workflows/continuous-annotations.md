@@ -1,6 +1,6 @@
 # Continuous annotations in partitioned heritability
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 This page starts after the partitioned-heritability steps in the [guided tutorial](../guided-tutorial.md).
 The regression itself does not use quantile bins: fit the continuous annotation directly, then use `ldsc quantile-h2` to summarize how the complete fitted joint model distributes heritability from low to high target values.
@@ -44,8 +44,8 @@ If regression used `--continue-on-query-error`, failed queries appear only in `d
 
 You need every annotation source used to fit the selected model, one target source, and reference metadata. LDSC3 stores regression delete values and annotation aggregate statistics. You must resupply the annotation matrices. The workflow checks alignment, counts, annotation sums, and available overlap cross-products; passing these checks does not establish the original annotation value at every SNP.
 
-- R² matrix users can supply the existing `chr*_meta.tsv.gz` sidecars.
-- PLINK users should first run `ldsc ldscore --export-ref-metadata`; use the resulting `ref_metadata/chr@_meta.tsv.gz` files.
+- With a PLINK reference panel, first run `ldsc ldscore --export-ref-metadata`; use the resulting `ref_metadata/chr@_meta.tsv.gz` files.
+- If the LD scores came from an [R² matrix](r2-matrices.md), its `chr*_meta.tsv.gz` sidecars work as well.
 
 Annotation names must be unique across all baseline and query sources in one LD-score directory.
 
@@ -56,7 +56,7 @@ Each file therefore needs `CHR`, `POS` (or `BP`), `SNP`, and `MAF`, and in an al
 `MAF` must be the folded minor-allele frequency in the column named `MAF`; a population-specific name such as `EUR_MAF` is not read, so rename that column to `MAF`.
 A column named `FRQ` is not read as `MAF`, because it usually holds the unfolded frequency of `A1`.
 No CM, genotype, or LD-score columns are required.
-The R² matrix sidecars and the `--export-ref-metadata` files from step 2 carry these columns; the leading `# ldsc:` identity lines of the sidecars are skipped.
+The `--export-ref-metadata` files from step 2 and the R² matrix sidecars carry these columns; the leading `# ldsc:` identity lines of the sidecars are skipped.
 
 Baseline-only example:
 
@@ -67,7 +67,7 @@ ldsc quantile-h2 \
   --target-annot-column "continuous_score" \
   --num-quantiles 5 \
   --baseline-annot-sources "${BASELINE_ANNOT_DIR}/baseline.@.annot.gz" \
-  --ref-metadata-sources "${R2_MATRIX_DIR}/chr@_meta.tsv.gz" \
+  --ref-metadata-sources "${REF_METADATA_DIR}/chr@_meta.tsv.gz" \
   --output-dir "${OUTPUT_ROOT}/continuous-score-quantiles" \
   --overwrite
 ```
@@ -80,7 +80,7 @@ ldsc quantile-h2 \
   --target-annot-sources "${TARGET_ANNOT_DIR}/external_score.@.annot.gz" \
   --target-annot-column "external_score" \
   --baseline-annot-sources "${BASELINE_ANNOT_DIR}/baseline.@.annot.gz" \
-  --ref-metadata-sources "${R2_MATRIX_DIR}/chr@_meta.tsv.gz" \
+  --ref-metadata-sources "${REF_METADATA_DIR}/chr@_meta.tsv.gz" \
   --query-annot-sources "${QUERY_ANNOT_DIR}/my_query.@.annot.gz" \
   --output-dir "${OUTPUT_ROOT}/external-score-quantiles"
 ```

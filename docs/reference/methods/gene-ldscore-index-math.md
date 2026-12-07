@@ -1,6 +1,6 @@
 # Exact gene LD-score index: mathematical algorithm
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 This document gives the input-to-output mathematical specification for the gene LD-score index used by `ldsc ldscore`.
 It describes the online indexed algorithm in full and the offline `build-gene-ldscore-index` construction more concisely.
@@ -446,7 +446,7 @@ Each chromosome-22 index build took 103–153 s with 1.30–1.76 GB peak RSS.
 ## 8. Related documentation and implementation
 
 - [Gene LD-score index reference](../gene-ldscore-index.md)
-- [Gene-list indexed `ldscore` tutorial](../../user-guide/workflows/gene-list-ld-scores.md)
+- [Gene-list indexed `ldscore` tutorial](../../user-guide/workflows/gene-ldscore-index.md)
 - [Gene-list input format](../formats/gene-lists.md) and [gene-list diagnostics and repair](../results/gene-list-diagnostics.md)
 - [General LD-score accumulation mathematics](ld-score-computation.md)
 - Builder and online orchestration:

@@ -1,6 +1,6 @@
 # User Guide
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 This guide is for scientists running analyses with LDSC3.
 It explains what each analysis does, which inputs it needs, how to run it from the command line, and how to read the results.
@@ -18,7 +18,6 @@ Exact option lists, file formats and result columns are in the [reference](../re
 | Task | Page |
 | --- | --- |
 | Prepare GWAS summary statistics | [Munge summary statistics](workflows/munge-sumstats.md) |
-| Build or query an LD reference | [R² matrices](workflows/r2-matrices.md) |
 | Compute LD scores | [LD scores](workflows/ld-scores.md), [gene-list LD scores](workflows/gene-list-ld-scores.md) |
 | Make annotation files from BED files or gene lists | [Annotations](workflows/annotations.md) |
 | Estimate SNP heritability | [SNP heritability](workflows/heritability.md) |
@@ -32,6 +31,16 @@ Exact option lists, file formats and result columns are in the [reference](../re
 | Move from legacy LDSC | [Migrating from legacy LDSC](workflows/migrating-from-legacy-ldsc.md) |
 
 All Python API usage is collected in [Python usage](python-usage.md); the workflow pages show the command line.
+
+## Specialized workflows
+
+The workflows above compute LD scores directly from a PLINK reference panel, which suits most analyses.
+These pages cover two precomputed alternatives for special uses:
+
+| Task | Page |
+| --- | --- |
+| Look up LD between SNP pairs, or reuse stored pairwise R² instead of PLINK genotypes | [R² matrices](workflows/r2-matrices.md) |
+| Score many gene-list batches against one fixed baseline, PLINK reference panel and gene coordinate catalog | [Gene LD-score index](workflows/gene-ldscore-index.md) |
 
 ## Concepts
 
@@ -59,7 +68,6 @@ reference-data
 :caption: Workflows
 
 workflows/munge-sumstats
-workflows/r2-matrices
 workflows/ld-scores
 workflows/gene-list-ld-scores
 workflows/annotations
@@ -72,6 +80,14 @@ workflows/liability-scale
 workflows/plotting
 workflows/inspect-artifacts
 workflows/migrating-from-legacy-ldsc
+```
+
+```{toctree}
+:hidden:
+:caption: Specialized workflows
+
+workflows/r2-matrices
+workflows/gene-ldscore-index
 ```
 
 ```{toctree}

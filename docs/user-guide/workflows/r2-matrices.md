@@ -1,10 +1,13 @@
 # Build and query R² matrices
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 `ldsc build-r2-matrix` computes the unbiased R² between pairs of SNPs within an LD window from the genotypes of a PLINK reference panel and saves them as an R² matrix.
 An R² matrix is a reusable reference panel: build it once, then use it with `ldsc ldscore --r2-matrix-dir` to compute LD scores for any annotations and traits, or with `ldsc query-r2-matrix` to look up the LD between specific SNP pairs.
 The R² matrix describes LD in the reference individuals you supply, so choose individuals from the population whose LD you need.
+
+Most analyses do not need an R² matrix: the main workflows, from the [guided tutorial](../guided-tutorial.md) to [cell-type enrichment](cell-type-enrichment.md), compute LD scores directly from the PLINK reference panel with `--plink-prefix`.
+Build one when you want to look up LD between specific SNP pairs, or to compute LD scores many times from one fixed set of reference individuals and LD window without rereading the genotypes.
 
 ## What you need
 
@@ -211,7 +214,7 @@ See the [query reference](../../reference/query-r2-matrix.md) for allele matchin
 
 ## Compute LD scores from the R² matrix
 
-Pass the build folder to `ldsc ldscore --r2-matrix-dir` with the R² matrix's SNP identifier mode and a window of the same unit, no wider than the build window:
+Pass the build folder to `ldsc ldscore --r2-matrix-dir` in place of `--plink-prefix`, with the R² matrix's SNP identifier mode and a window of the same unit, no wider than the build window:
 
 ```bash
 ldsc ldscore \
@@ -222,10 +225,30 @@ ldsc ldscore \
   --output-dir tutorial_outputs/ldscores_chr22
 ```
 
+Every other `ldscore` option, annotation route and output is the same as with a PLINK reference panel; see [Calculate LD scores](ld-scores.md).
 Without annotations, `ldscore` computes ordinary unpartitioned LD scores from an all-ones `base` annotation; query annotations require explicit baseline annotations.
-A cM window in `ldscore` needs sidecar `CM` values, so build the R² matrix with a genetic map and `--ld-wind-cm`.
+A gene-list run also accepts `--r2-matrix-dir`; a [gene LD-score index](gene-ldscore-index.md), however, can only be built from a PLINK reference panel.
 For scientific analyses, build the R² matrix from a genome-wide reference population with the window you intend to use.
-See [compute LD scores](ld-scores.md).
+
+These rules differ from PLINK input:
+
+- `ldscore` requires the SNP identifier mode the R² matrix was built with.
+- An R² matrix stores only the SNP pairs inside the LD window it was built with, so the requested LD window must use the same unit as the R² matrix's LD window and be no wider; a 1 cM `ldscore` window needs an R² matrix built with an LD window of at least 1 cM.
+- `CM` and `MAF` come from the sidecar.
+  A cM window in `ldscore` therefore needs sidecar `CM` values, so build the R² matrix with a genetic map and `--ld-wind-cm`.
+- `ldscore` stops with an error when `--genetic-map-hg19-sources`, `--genetic-map-hg38-sources` or `--keep-indivs-file` is combined with `--r2-matrix-dir`; choose the individuals and genetic maps when you build the R² matrix.
+  `--snp-batch-size` is ignored.
+- `--ld-wind-snps` counts sidecar rows rather than retained SNPs, so the two differ when a run keeps only part of the R² matrix; every R² matrix run with `--ld-wind-snps` writes the per-chromosome counts to `diagnostics/ld_window_snp_counts.tsv`.
+- `--genome-build auto` reads the genome build from the sidecars, together with the other coordinate inputs.
+
+LDSC3 sums exactly the SNP pairs inside the requested LD window for both PLINK and R² matrix input.
+PLINK and R² matrix LD scores still differ slightly, because the R² matrix stores R² at reduced precision and may use a different `CM` source.
+The R² matrix window rules are in the [R² matrix format](../../reference/formats/r2-matrices.md#37-ld-windows-and-sidecar-values-in-ldscore), and the computation itself is specified in [LD-score computation from R² matrices](../../reference/methods/ld-score-computation.md).
+Genome-wide `ldscore` runs from an R² matrix have not been timed.
+
+### Reference metadata for continuous annotations
+
+The sidecars carry the `CHR`, `POS`, `SNP`, `A1`, `A2` and `MAF` columns that `quantile-h2` reads as reference metadata, so pass them as `--ref-metadata-sources` when the fitted LD scores came from this R² matrix; see [continuous annotations](continuous-annotations.md).
 
 ## Options
 

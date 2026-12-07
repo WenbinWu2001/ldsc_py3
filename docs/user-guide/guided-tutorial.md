@@ -371,7 +371,8 @@ See [partitioned heritability](workflows/partitioned-heritability.md) for every 
 ## Next steps
 
 - Build reusable annotation files from BED files or gene lists: [annotations](workflows/annotations.md).
-- Score many gene lists, optionally with a gene LD-score index: [gene-list LD scores](workflows/gene-list-ld-scores.md) and [cell-type enrichment](workflows/cell-type-enrichment.md).
+- Score many gene lists: [gene-list LD scores](workflows/gene-list-ld-scores.md) and [cell-type enrichment](workflows/cell-type-enrichment.md).
+- Use precomputed alternatives to the PLINK reference panel for special uses: [R² matrices](workflows/r2-matrices.md) and [gene LD-score index](workflows/gene-ldscore-index.md).
 - Analyze a continuous annotation by quantile: [continuous annotations](workflows/continuous-annotations.md).
 - Report a binary trait on the liability scale: [liability scale](workflows/liability-scale.md).
 - Plot any saved result: [plotting](workflows/plotting.md).

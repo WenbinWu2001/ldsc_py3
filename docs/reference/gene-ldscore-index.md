@@ -1,6 +1,6 @@
 # Exact gene LD-score indexes
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 `--workers` sets the number of workers (default one, each with one BLAS thread); CPU budgets, limits and failure handling are in [parallel execution](parallel-execution.md).
 
@@ -279,8 +279,7 @@ The stored operator is float64, preserves negative unbiased R² values, and is n
 The broader intersection of PLINK and baseline SNPs supplies the reference SNPs for LD scores, counts, and overlaps.
 Only the configured regression restriction and region policy select the regression SNPs, which are the persisted rows and the SNPs that contribute to `regression_ld_scores`.
 
-See also the task-oriented [build guide](../user-guide/workflows/gene-list-ld-scores.md)
-and [indexed LD-score guide](../user-guide/workflows/gene-list-ld-scores.md).
+See also the task-oriented [build and indexed LD-score guide](../user-guide/workflows/gene-ldscore-index.md).
 
 `_gene_index_build_lock` holds one nonblocking lock, `<index-dir>/.build/build-gene-ldscore-index.lock`, for each destination.
 A successful build removes `.build/` while still holding the lock, so taking the lock checks that the locked file is still the one at the lock path and retries otherwise.

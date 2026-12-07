@@ -20,7 +20,7 @@ This is the query form of [partitioned heritability](partitioned-heritability.md
   - one BED file per cell type (Route A below);
   - one gene list per cell type, such as its top specifically expressed genes (Route B below);
   - prebuilt annotation files with one column per cell type (`--query-annot-sources`; see [partitioned heritability](partitioned-heritability.md#reuse-query-annotations-across-runs)).
-- **A reference panel** ([R² matrix](r2-matrices.md) or PLINK files), or, for gene lists only, a prebuilt [gene LD-score index](gene-list-ld-scores.md).
+- **A PLINK reference panel**: one `.bed/.bim/.fam` trio per chromosome, matching the baseline annotations.
 
 Put the query files of one analysis, BED files or gene lists, in one directory and select them with one quoted glob, such as `"/path/to/cell_type_beds/*.bed"`, so that one command tests dozens of cell types.
 Each matched file becomes its own query annotation and is fitted separately against the baseline annotations, never jointly with the other queries.
@@ -37,7 +37,7 @@ ldsc ldscore \
   --genome-build hg19 \
   --baseline-annot-sources "/path/to/baseline/baseline.@.annot.gz" \
   --query-annot-bed-sources "/path/to/cell_type_beds/*.bed" \
-  --r2-matrix-dir /path/to/r2-matrix/hg19 \
+  --plink-prefix /path/to/plink/1000G.EUR.QC. \
   --ld-wind-cm 1.0 \
   --output-dir /path/to/results/cell_type_ldscores
 ```
@@ -74,18 +74,13 @@ The file format and name rules are in [gene-list LD scores](gene-list-ld-scores.
 
 ### Step 1: compute LD scores
 
-Choose direct mode or indexed mode.
-Both write the same kind of LD-score directory for Step 2.
-
-#### Option A: direct mode
-
-Direct mode reads the baseline annotations and the PLINK reference panel and projects the gene intervals chromosome by chromosome:
+`ldscore` reads the baseline annotations and the PLINK reference panel and projects the gene intervals chromosome by chromosome:
 
 ```bash
 BASELINE_ANNOT_SOURCES="/path/to/resources/baseline/baseline.@.annot.gz"
 PLINK_PREFIX="/path/to/resources/plink/1000G.EUR.QC."
 GENE_COORDINATE_FILE="/path/to/resources/gene-coordinates.hg19.tsv.gz"
-LDSCORE_DIR="${RESULT_ROOT}/direct_mode/ldscore"
+LDSCORE_DIR="${RESULT_ROOT}/ldscore"
 
 ldsc ldscore \
   --snp-identifier rsid \
@@ -104,9 +99,9 @@ ldsc ldscore \
   The PLINK files must correspond to the baseline annotation suite.
 - `--gene-coordinate-file` is the only source of gene coordinates: one-based, inclusive, and in the build given by `--genome-build` (hg19 or hg38); nothing is packaged.
 - `--genome-build hg19` sets the build for gene projection and the named regions.
-- `--padding-bp 100000` adds 100 kb on each side of every gene; direct gene-list runs require an explicit value, `0` for gene bodies.
+- `--padding-bp 100000` adds 100 kb on each side of every gene; gene-list runs require an explicit value, `0` for gene bodies.
 - `--gene-exclude-regions mhc` drops genes whose unpadded interval overlaps the MHC, before padding; it also applies to a control gene list.
-  It removes genes, not reference SNPs; the direct-mode default is `none`.
+  It removes genes, not reference SNPs; the default is `none`.
 - Resolution is strict: any unresolved or ambiguous identifier stops the run before LD-score computation.
   Add `--allow-unresolved-genes` only for a deliberate exploratory subset analysis.
 - Add `--overwrite` only when you intend to replace earlier results in `--output-dir`.
@@ -116,34 +111,15 @@ Defaults used by this command:
 - `--regr-snps-exclude-regions mhc-and-centromeres` removes MHC and centromere SNPs from the regression SNPs; it changes neither the reference SNPs nor the annotation counts and overlaps.
 - `--common-maf-min 0.05` defines common SNPs (MAF at least 0.05) for the common-SNP counts.
 
-Direct mode writes private query files under the output directory while it computes, but does not publish reusable `.annot.gz` files; allow temporary disk space.
+`ldscore` writes private query files under the output directory while it computes, but does not publish reusable `.annot.gz` files; allow temporary disk space.
 A completed or handled failed run removes them; an interrupted run can leave them behind.
-Start with `--workers 1`, and lower `--query-batch-size` from its default of 100 to reduce the active query workspace; direct mode repeats the reference-panel pass for every query batch.
+Start with `--workers 1`, and lower `--query-batch-size` from its default of 100 to reduce the active query workspace; `ldscore` repeats the reference-panel pass for every query batch.
 
-#### Option B: indexed mode
-
-Indexed mode assembles the LD scores, annotation counts and overlaps from a prebuilt gene LD-score index instead of rereading the PLINK genotypes:
-
-```bash
-GENE_LDSCORE_INDEX_DIR="/path/to/resources/gene-ldscore-index"
-LDSCORE_DIR="${RESULT_ROOT}/indexed_mode/ldscore"
-
-ldsc ldscore \
-  --query-annot-gene-list-sources "${GENE_LIST_SOURCES}" \
-  --output-dir "${LDSCORE_DIR}" \
-  --gene-ldscore-index-dir "${GENE_LDSCORE_INDEX_DIR}"
-```
-
-The index fixes the baseline annotations, reference SNPs, SNP identifier mode, genome build (hg19 or hg38), LD window, gene padding, gene exclusion, regression SNPs, region exclusion, MAF rules, annotation counts and regression weights; its metadata is the record of these settings.
-Do not pass live settings such as `--baseline-annot-sources`, `--plink-prefix`, `--r2-matrix-dir`, `--snp-identifier`, `--genome-build`, `--ld-wind-*`, `--padding-bp`, `--gene-exclude-regions` or `--regr-snps-file`.
-`--workers` and `--query-batch-size` are accepted; a smaller batch reduces temporary space but rereads the index operators for each batch.
-An optional `--control-gene-list-file` must be one existing file and inherits the index's gene coordinate catalog, build, padding and gene exclusion.
-The finished LD-score directory is self-contained; Step 2 does not need the index.
-To build an index, see [gene-list LD scores](gene-list-ld-scores.md) and the [gene LD-score index reference](../../reference/gene-ldscore-index.md).
+To test many gene-list batches against one fixed baseline, PLINK reference panel and gene coordinate catalog, a [gene LD-score index](gene-ldscore-index.md) can replace this step.
 
 #### Check the gene-list diagnostics
 
-Both modes write gene-list diagnostics under `diagnostics/` in the LD-score directory.
+`ldscore` writes gene-list diagnostics under `diagnostics/` in the LD-score directory.
 Start with `gene_list_resolution_summary.tsv`, then filter `gene_list_audit.tsv.gz`; `query_annotation_status.tsv` explains queries skipped after identifier checks.
 Without a control gene list, `ldscore.baseline.parquet` contains only the supplied baseline annotations and no `gene_control` column.
 See [gene-list diagnostics](../../reference/results/gene-list-diagnostics.md) for the repair workflow.
@@ -220,7 +196,6 @@ Times vary between runs and nodes; the 10-gene-list run took longer than the 100
 - [Gene-list LD scores](gene-list-ld-scores.md)
 - [Partitioned heritability result columns](../../reference/results/partitioned-h2.md)
 - [Gene lists](../../reference/formats/gene-lists.md) and [gene-list diagnostics](../../reference/results/gene-list-diagnostics.md)
-- [Gene LD-score index](../../reference/gene-ldscore-index.md)
 - [Regression options](../../reference/regression-options.md)
 - [Parallel execution](../../reference/parallel-execution.md)
 

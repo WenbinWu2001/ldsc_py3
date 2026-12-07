@@ -21,20 +21,21 @@ The regression SNPs (the HM3 map by default) are fixed when the LD scores are co
 
 ## Run the analysis
 
-From raw summary statistics and an [R² matrix](r2-matrices.md), the full analysis is three commands and a plot:
+From raw summary statistics and a PLINK reference panel, the full analysis is three commands and a plot:
 
 ```bash
 ldsc munge-sumstats \
   --snp-identifier chr_pos_allele_aware \
   --source-genome-build auto \
-  --output-genome-build hg38 \
+  --output-genome-build hg19 \
   --raw-sumstats-file "data/trait*.tsv.gz" \
   --trait-name trait \
   --output-dir results/trait_sumstats
 
 ldsc ldscore \
   --snp-identifier chr_pos_allele_aware \
-  --r2-matrix-dir /path/to/resources/r2_matrix/hg38 \
+  --genome-build hg19 \
+  --plink-prefix /path/to/plink/1000G.EUR.QC. \
   --ld-wind-cm 1.0 \
   --output-dir results/unpartitioned_ldscores
 
@@ -47,7 +48,8 @@ ldsc plot --result-dir results/trait_h2
 ```
 
 Run `munge-sumstats --infer-only` first to check how the raw file is read, and add repair flags such as `--N-col NEFF` only when it reports they are needed; see [munge summary statistics](munge-sumstats.md).
-`ldscore` with an R² matrix needs the R² matrix's SNP identifier mode and a window no wider than the R² matrix's; `--workers` can split chromosomes over several workers (see [parallel execution](../../reference/parallel-execution.md)).
+The PLINK reference panel here is in hg19, so the summary statistics are munged to hg19 as well; `--workers` can split the `ldscore` chromosomes over several workers (see [parallel execution](../../reference/parallel-execution.md)).
+To compute the LD scores from a prebuilt [R² matrix](r2-matrices.md) instead, see that page.
 The same LD-score directory serves every trait analysed with that reference panel.
 
 ## Read the outputs

@@ -1,6 +1,6 @@
 # Using LDSC3 from Python
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 This page collects the Python API for each workflow in the user guide.
 Each section below assumes the setup described here and links back to the workflow page that explains the analysis.
@@ -70,7 +70,7 @@ def main():
     source = run_ldscore(
         baseline_annot_sources="/path/to/baseline/baseline.@.annot.gz",
         query_annot_bed_sources="/path/to/beds/*.bed",
-        r2_matrix_dir="/path/to/r2-matrix/hg19",
+        plink_prefix="/path/to/plink/1000G.EUR.QC.",
         ld_wind_cm=1.0,
         query_batch_size=100,
         workers=1,
@@ -187,7 +187,7 @@ def main():
     source = run_ldscore(
         baseline_annot_sources=baseline_files,
         query_annot_sources=query_files,
-        r2_matrix_dir="/path/to/r2-matrix/hg19",
+        plink_prefix="/path/to/plink/1000G.EUR.QC.",
         ref_panel_snps_file="/path/to/filters/reference_snps.tsv.gz",
         regr_snps_file="/path/to/filters/regression_snps.tsv.gz",
         ld_wind_cm=1.0,
@@ -295,7 +295,7 @@ def main():
         baseline_annot_sources="/path/to/baseline/baseline.@.annot.gz",
         target_annot_sources="/path/to/target/target.@.annot.gz",
         target_annot_column="continuous_score",
-        ref_metadata_sources="/path/to/r2-matrix/hg19/chr@_meta.tsv.gz",
+        ref_metadata_sources="/path/to/ldscores/ref_metadata/chr@_meta.tsv.gz",
         num_quantiles=5,
         output_dir="results/continuous_score_quantiles",
     )
@@ -416,7 +416,7 @@ print(preview.runnable, preview.suggested_args)
 ## LD scores
 
 `run_ldscore()` is the Python form of `ldsc ldscore`.
-It takes the command-line option names without the leading `--` and with underscores, for example `baseline_annot_sources`, `query_annot_bed_sources`, `plink_prefix`, `r2_matrix_dir`, `ld_wind_cm`, `workers` and `output_dir`.
+It takes the command-line option names without the leading `--` and with underscores, for example `baseline_annot_sources`, `query_annot_bed_sources`, `plink_prefix`, `ld_wind_cm`, `workers` and `output_dir`.
 The SNP identifier mode, genome build and log level are not keyword arguments: set them once with `set_global_config(GlobalConfig(...))`, and `run_ldscore()` rejects `snp_identifier`, `genome_build` or `log_level` passed directly.
 It also rejects, before writing anything, a name that is not an `ldscore` option (for example a misspelled `ld_wind_cn`), a value outside the command's choices and a non-boolean value for an on/off option such as `overwrite`.
 Per-run SNP controls such as `ref_panel_snps_file` and `regr_snps_file` stay ordinary keyword arguments.
@@ -428,12 +428,12 @@ Put workflow calls in a script under `if __name__ == "__main__":`, as explained 
 from ldsc import GlobalConfig, run_ldscore, set_global_config
 
 if __name__ == "__main__":
-    set_global_config(GlobalConfig(snp_identifier="chr_pos_allele_aware", genome_build="hg38"))
+    set_global_config(GlobalConfig(snp_identifier="chr_pos_allele_aware", genome_build="hg19"))
 
     source = run_ldscore(
         output_dir="results/ldscores/baseline",
         baseline_annot_sources="/path/to/baseline/baseline.@.annot.gz",
-        r2_matrix_dir="/path/to/r2-matrix/hg38",
+        plink_prefix="/path/to/plink/1000G.EUR.QC.",
         ld_wind_cm=1.0,
         # overwrite=True,  # replace existing LD-score files and remove stale query files
     )
@@ -564,6 +564,7 @@ Combining results computed under incompatible SNP identifier modes or genome bui
 
 The gene-list workflow uses the same `run_ldscore()` call as other LD scores; its keyword arguments are the command-line option names with underscores.
 Put workflow calls in a script under `if __name__ == "__main__":`, as explained in [parallel execution](../reference/parallel-execution.md).
+To score gene lists from a gene LD-score index instead, see [Gene LD-score index](#gene-ld-score-index).
 
 ### Compute gene-list LD scores directly
 
@@ -592,68 +593,6 @@ if __name__ == "__main__":
 Python selects the resolution policy with `gene_list_resolution_policy="strict"` (the default) or `"resolved-only"`, the equivalent of `--allow-unresolved-genes`; result metadata and diagnostic tables use the same two names.
 `padding_bp` must be given for gene lists; passing it with prebuilt query annotations, without query annotations, or with an index raises an error even when it is 0.
 Python calls return the query statuses and diagnostic paths and print no console notice.
-
-### Build a gene LD-score index
-
-`build_gene_ldscore_index()` is the Python form of `ldsc build-gene-ldscore-index`; its configuration fields carry the command-line option names, and the genetic-map sources are separate keyword arguments.
-
-```python
-from ldsc import GeneLDScoreIndexBuildConfig, build_gene_ldscore_index
-
-if __name__ == "__main__":
-    index_dir = build_gene_ldscore_index(
-        GeneLDScoreIndexBuildConfig(
-            baseline_annot_sources=("/path/to/baseline/baseline.@.annot.gz",),
-            plink_prefix="/path/to/plink/1000G.EUR.QC.",
-            output_dir="/path/to/indexes/baseline_100kb",
-            gene_coordinate_file="/path/to/genes/gene-coordinates.hg19.tsv.gz",
-            genome_build="hg19",
-            snp_identifier="rsid",
-            ld_wind_cm=1.0,
-            padding_bp=100000,
-        ),
-        # genetic_map_hg19_sources="/path/to/maps/genetic_map_chr1.txt,...",
-        # overwrite=True,  # replace an existing complete index
-    )
-```
-
-### Open a gene LD-score index
-
-```python
-from ldsc import load_gene_ldscore_index
-
-index = load_gene_ldscore_index("/path/to/indexes/baseline_100kb")
-print(index.index_id)
-print(index.chromosomes)
-print(index.snp_identifier, index.genome_build)
-```
-
-Opening an index validates each chromosome and releases its data before loading the next.
-The returned object holds the shared metadata, the embedded gene coordinate catalog (`gene_catalog`), per-gene support counts and the paths of the chromosome files, not the stored operators.
-
-### Assemble gene-list LD scores from an index
-
-`run_ldscore(gene_ldscore_index_dir=...)` is the Python form of `ldsc ldscore --gene-ldscore-index-dir`, described in [Calculate LD scores from gene lists](workflows/gene-list-ld-scores.md#step-2-assemble-gene-list-ld-scores).
-
-```python
-from ldsc import run_ldscore
-
-if __name__ == "__main__":
-    source = run_ldscore(
-        output_dir="results/ldscores/gene-lists",
-        gene_ldscore_index_dir="/path/to/indexes/baseline_100kb",
-        query_annot_gene_list_sources="/path/to/gene-lists/*.txt",
-        # control_gene_list_file="/path/to/gene-lists/control-genes.txt",
-        # workers=8,
-    )
-
-    print(source.query_columns)
-    print(source.config_snapshot)
-```
-
-The gene LD-score index supplies the SNP identifier mode and genome build, so the registered `GlobalConfig.snp_identifier` and `GlobalConfig.genome_build` are ignored for this call, and `source.config_snapshot` records the index values.
-The keyword arguments that indexed mode accepts are those of the command: `control_gene_list_file`, `gene_list_resolution_policy`, `workers`, `query_batch_size`, `overwrite` and `output_dir`; the scientific options stored in the index are rejected.
-The resulting directory opens with `load_ldscore_from_dir()` like any other LD-score directory.
 
 ## Annotations
 
@@ -721,96 +660,6 @@ with result.prepared_in("scratch") as bundle:
 Any directory works, including the annotate output directory, and closing keeps every exported file and your original inputs.
 `LDScoreCalculator.run(result, ..., output_config=...)` prepares the result inside its own output directory, so you can pass the result directly; without `output_config`, pass a prepared bundle instead.
 
-<a id="r2-matrices"></a>
-
-## R² matrices
-
-This section is the Python counterpart of [Build and query R² matrices](workflows/r2-matrices.md).
-
-### Build an R² matrix
-
-The Python builder keeps the names `R2MatrixBuilder`, `R2MatrixBuildConfig` and `run_build_r2_matrix`; the command is `build-r2-matrix`.
-`run_build_r2_matrix()` takes the command's options as keyword arguments.
-It reads the SNP identifier mode and log level from the registered `GlobalConfig`, so call `set_global_config()` first; passing `snp_identifier`, `genome_build` or `log_level` to it is an error, and `GlobalConfig.genome_build` is ignored: `source_genome_build` gives the build of the PLINK input.
-Like `run_ldscore()`, it rejects names that are not `build-r2-matrix` options and values outside the command's choices before writing anything.
-
-```python
-from ldsc import GlobalConfig, run_build_r2_matrix, set_global_config
-
-if __name__ == "__main__":
-    set_global_config(GlobalConfig(snp_identifier="chr_pos_allele_aware", log_level="INFO"))
-    result = run_build_r2_matrix(
-        plink_prefix="tests/fixtures/minimal_external_resources/plink/hm3_chr22_subset",
-        source_genome_build="hg38",
-        ld_wind_snps=10,
-        output_dir="tutorial_outputs/r2_matrix_python",
-    )
-    print(result.chromosomes)
-    print(result.output_paths["r2_hg38"], result.output_paths["meta_hg38"])
-```
-
-`result.output_paths` maps `r2_<build>` and `meta_<build>` to the per-chromosome files, plus `metadata`; it does not list the log.
-`run_build_r2_matrix()` writes the workflow log under `diagnostics/`.
-`R2MatrixBuilder(global_config=...).run(R2MatrixBuildConfig(...))` builds the same files without a workflow log.
-
-### Inspect an R² matrix
-
-Read one row group instead of loading a large pair table in full.
-A direct Pandas or PyArrow read returns the stored 16-bit integers; divide `R2` by the footer's `ldsc:r2_scale`.
-
-```python
-import pandas as pd
-import pyarrow.parquet as pq
-
-root = "tutorial_outputs/r2_matrix_chr22/hg38"
-meta = pd.read_csv(f"{root}/chr22_meta.tsv.gz", sep="\t", comment="#")
-parquet = pq.ParquetFile(f"{root}/chr22_r2.parquet")
-pairs = parquet.read_row_group(0).to_pandas()
-scale = float(parquet.schema_arrow.metadata[b"ldsc:r2_scale"])
-pairs["r2_decoded"] = pairs["R2"].astype("float32") / scale
-print(meta.head())
-print(pairs.head())
-```
-
-Never sort or edit the sidecar apart from its pair table: its row order defines `IDX_1` and `IDX_2`.
-
-### Query pairs
-
-`query_r2_matrix()` opens an R² matrix, queries a DataFrame of pairs and returns the input rows with `r2`, `sign_r`, `r` and `status`.
-The pair columns are the same as for `ldsc query-r2-matrix`.
-This example queries the first two SNPs of the sidecar read above, in the sidecar's allele orientation, and saves the pairs for the command-line query:
-
-```python
-from ldsc import query_r2_matrix
-
-query = pd.DataFrame({
-    f"{column}_{endpoint}": [meta.iloc[row][column]]
-    for endpoint, row in ((1, 0), (2, 1))
-    for column in ("CHR", "POS", "A1", "A2")
-})
-result = query_r2_matrix(query, r2_matrix_dir=root, genome_build="hg38")
-print(result[["r2", "sign_r", "r", "status"]])
-query.to_csv("tutorial_outputs/r2_matrix_chr22/pairs.tsv", sep="\t", index=False)
-```
-
-In Python, `sign_r` is a nullable `Int8` column; the saved TSV writes missing values as `NaN`.
-A missing `r2_matrix_dir` is an error.
-
-For repeated queries, open the R² matrix once.
-`R2Matrix.open()` checks every chromosome's Parquet footer immediately and loads each chromosome's sidecar and lookup state on first use, then reuses them:
-
-```python
-from ldsc import R2Matrix
-
-matrix = R2Matrix.open(root, genome_build="hg38")
-first = matrix.query_pairs(query)
-print(matrix.chromosomes, matrix.snp_identifier, matrix.n_samples)
-```
-
-`unbiased_r2_to_pearson_r(r2_adj, n, sign=None)` converts unbiased R² values to Pearson r for reference sample size `n`; without `sign` it returns $|r|$.
-`query_r2_matrix()` and `R2Matrix.query_pairs()` apply it with the R² matrix's `ldsc:n_samples` and the aligned `sign_r`.
-The pair format, output schema and sign convention are in the [query reference](../reference/query-r2-matrix.md).
-
 ## SNP heritability
 
 This section is the Python counterpart of [Estimate SNP heritability](workflows/heritability.md).
@@ -821,11 +670,11 @@ Compute or reuse unpartitioned LD scores, then fit with `run_h2`, the Python for
 from ldsc import GlobalConfig, convert_h2_scale, plot_result, run_h2, run_ldscore, set_global_config
 
 def main():
-    set_global_config(GlobalConfig(snp_identifier="chr_pos_allele_aware", genome_build="auto"))
+    set_global_config(GlobalConfig(snp_identifier="chr_pos_allele_aware", genome_build="hg19"))
 
     run_ldscore(
         output_dir="results/unpartitioned_ldscores",
-        r2_matrix_dir="/path/to/resources/r2_matrix/hg38",
+        plink_prefix="/path/to/plink/1000G.EUR.QC.",
         ld_wind_cm=1.0,
     )
 
@@ -965,3 +814,160 @@ A legacy `.sumstats.gz` file is matched to the LD scores by rsID; a Parquet file
 
 `RegressionRunner.build_rg_dataset()` builds one pair's dataset and `RegressionRunner.estimate_rg(dataset)` fits it, returning a `RegressionFit` whose `estimator` is the low-level `RG` object; prefer `estimate_rg_pairs()` or `run_rg`, which return the same tables as the command.
 When either trait's heritability estimate is not positive, `estimator.h2_out_of_bounds` is `True` and `estimator.rg_ratio`, `rg`, `rg_se`, `z` and `p` are NaN; the heritability fits `hsq1` and `hsq2` and the genetic covariance fit `gencov` keep their estimates.
+
+## Gene LD-score index
+
+This section is the Python counterpart of [Score gene lists with a gene LD-score index](workflows/gene-ldscore-index.md), a specialized alternative to the direct gene-list calls under [gene-list LD scores](#gene-list-ld-scores).
+Put workflow calls in a script under `if __name__ == "__main__":`, as explained in [parallel execution](../reference/parallel-execution.md).
+
+### Build a gene LD-score index
+
+`build_gene_ldscore_index()` is the Python form of `ldsc build-gene-ldscore-index`; its configuration fields carry the command-line option names, and the genetic-map sources are separate keyword arguments.
+
+```python
+from ldsc import GeneLDScoreIndexBuildConfig, build_gene_ldscore_index
+
+if __name__ == "__main__":
+    index_dir = build_gene_ldscore_index(
+        GeneLDScoreIndexBuildConfig(
+            baseline_annot_sources=("/path/to/baseline/baseline.@.annot.gz",),
+            plink_prefix="/path/to/plink/1000G.EUR.QC.",
+            output_dir="/path/to/indexes/baseline_100kb",
+            gene_coordinate_file="/path/to/genes/gene-coordinates.hg19.tsv.gz",
+            genome_build="hg19",
+            snp_identifier="rsid",
+            ld_wind_cm=1.0,
+            padding_bp=100000,
+        ),
+        # genetic_map_hg19_sources="/path/to/maps/genetic_map_chr1.txt,...",
+        # overwrite=True,  # replace an existing complete index
+    )
+```
+
+### Open a gene LD-score index
+
+```python
+from ldsc import load_gene_ldscore_index
+
+index = load_gene_ldscore_index("/path/to/indexes/baseline_100kb")
+print(index.index_id)
+print(index.chromosomes)
+print(index.snp_identifier, index.genome_build)
+```
+
+Opening an index validates each chromosome and releases its data before loading the next.
+The returned object holds the shared metadata, the embedded gene coordinate catalog (`gene_catalog`), per-gene support counts and the paths of the chromosome files, not the stored operators.
+
+### Assemble gene-list LD scores from an index
+
+`run_ldscore(gene_ldscore_index_dir=...)` is the Python form of `ldsc ldscore --gene-ldscore-index-dir`, described in [score gene lists from the index](workflows/gene-ldscore-index.md#step-2-score-gene-lists-from-the-index).
+
+```python
+from ldsc import run_ldscore
+
+if __name__ == "__main__":
+    source = run_ldscore(
+        output_dir="results/ldscores/gene-lists",
+        gene_ldscore_index_dir="/path/to/indexes/baseline_100kb",
+        query_annot_gene_list_sources="/path/to/gene-lists/*.txt",
+        # control_gene_list_file="/path/to/gene-lists/control-genes.txt",
+        # workers=8,
+    )
+
+    print(source.query_columns)
+    print(source.config_snapshot)
+```
+
+The gene LD-score index supplies the SNP identifier mode and genome build, so the registered `GlobalConfig.snp_identifier` and `GlobalConfig.genome_build` are ignored for this call, and `source.config_snapshot` records the index values.
+The keyword arguments that indexed mode accepts are those of the command: `control_gene_list_file`, `gene_list_resolution_policy`, `workers`, `query_batch_size`, `overwrite` and `output_dir`; the scientific options stored in the index are rejected.
+The resulting directory opens with `load_ldscore_from_dir()` like any other LD-score directory.
+
+<a id="r2-matrices"></a>
+
+## R² matrices
+
+This section is the Python counterpart of [Build and query R² matrices](workflows/r2-matrices.md).
+
+### Build an R² matrix
+
+The Python builder keeps the names `R2MatrixBuilder`, `R2MatrixBuildConfig` and `run_build_r2_matrix`; the command is `build-r2-matrix`.
+`run_build_r2_matrix()` takes the command's options as keyword arguments.
+It reads the SNP identifier mode and log level from the registered `GlobalConfig`, so call `set_global_config()` first; passing `snp_identifier`, `genome_build` or `log_level` to it is an error, and `GlobalConfig.genome_build` is ignored: `source_genome_build` gives the build of the PLINK input.
+Like `run_ldscore()`, it rejects names that are not `build-r2-matrix` options and values outside the command's choices before writing anything.
+
+```python
+from ldsc import GlobalConfig, run_build_r2_matrix, set_global_config
+
+if __name__ == "__main__":
+    set_global_config(GlobalConfig(snp_identifier="chr_pos_allele_aware", log_level="INFO"))
+    result = run_build_r2_matrix(
+        plink_prefix="tests/fixtures/minimal_external_resources/plink/hm3_chr22_subset",
+        source_genome_build="hg38",
+        ld_wind_snps=10,
+        output_dir="tutorial_outputs/r2_matrix_python",
+    )
+    print(result.chromosomes)
+    print(result.output_paths["r2_hg38"], result.output_paths["meta_hg38"])
+```
+
+`result.output_paths` maps `r2_<build>` and `meta_<build>` to the per-chromosome files, plus `metadata`; it does not list the log.
+`run_build_r2_matrix()` writes the workflow log under `diagnostics/`.
+`R2MatrixBuilder(global_config=...).run(R2MatrixBuildConfig(...))` builds the same files without a workflow log.
+
+### Inspect an R² matrix
+
+Read one row group instead of loading a large pair table in full.
+A direct Pandas or PyArrow read returns the stored 16-bit integers; divide `R2` by the footer's `ldsc:r2_scale`.
+
+```python
+import pandas as pd
+import pyarrow.parquet as pq
+
+root = "tutorial_outputs/r2_matrix_chr22/hg38"
+meta = pd.read_csv(f"{root}/chr22_meta.tsv.gz", sep="\t", comment="#")
+parquet = pq.ParquetFile(f"{root}/chr22_r2.parquet")
+pairs = parquet.read_row_group(0).to_pandas()
+scale = float(parquet.schema_arrow.metadata[b"ldsc:r2_scale"])
+pairs["r2_decoded"] = pairs["R2"].astype("float32") / scale
+print(meta.head())
+print(pairs.head())
+```
+
+Never sort or edit the sidecar apart from its pair table: its row order defines `IDX_1` and `IDX_2`.
+
+### Query pairs
+
+`query_r2_matrix()` opens an R² matrix, queries a DataFrame of pairs and returns the input rows with `r2`, `sign_r`, `r` and `status`.
+The pair columns are the same as for `ldsc query-r2-matrix`.
+This example queries the first two SNPs of the sidecar read above, in the sidecar's allele orientation, and saves the pairs for the command-line query:
+
+```python
+from ldsc import query_r2_matrix
+
+query = pd.DataFrame({
+    f"{column}_{endpoint}": [meta.iloc[row][column]]
+    for endpoint, row in ((1, 0), (2, 1))
+    for column in ("CHR", "POS", "A1", "A2")
+})
+result = query_r2_matrix(query, r2_matrix_dir=root, genome_build="hg38")
+print(result[["r2", "sign_r", "r", "status"]])
+query.to_csv("tutorial_outputs/r2_matrix_chr22/pairs.tsv", sep="\t", index=False)
+```
+
+In Python, `sign_r` is a nullable `Int8` column; the saved TSV writes missing values as `NaN`.
+A missing `r2_matrix_dir` is an error.
+
+For repeated queries, open the R² matrix once.
+`R2Matrix.open()` checks every chromosome's Parquet footer immediately and loads each chromosome's sidecar and lookup state on first use, then reuses them:
+
+```python
+from ldsc import R2Matrix
+
+matrix = R2Matrix.open(root, genome_build="hg38")
+first = matrix.query_pairs(query)
+print(matrix.chromosomes, matrix.snp_identifier, matrix.n_samples)
+```
+
+`unbiased_r2_to_pearson_r(r2_adj, n, sign=None)` converts unbiased R² values to Pearson r for reference sample size `n`; without `sign` it returns $|r|$.
+`query_r2_matrix()` and `R2Matrix.query_pairs()` apply it with the R² matrix's `ldsc:n_samples` and the aligned `sign_r`.
+The pair format, output schema and sign convention are in the [query reference](../reference/query-r2-matrix.md).

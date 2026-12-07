@@ -22,6 +22,9 @@ This is the query form of [partitioned heritability](partitioned-heritability.md
   - prebuilt annotation files with one column per cell type (`--query-annot-sources`; see [partitioned heritability](partitioned-heritability.md#reuse-query-annotations-across-runs)).
 - **A reference panel** ([R² matrix](r2-matrices.md) or PLINK files), or, for gene lists only, a prebuilt [gene LD-score index](gene-list-ld-scores.md).
 
+Put the query files of one analysis, BED files or gene lists, in one directory and select them with one quoted glob, such as `"/path/to/cell_type_beds/*.bed"`, so that one command tests dozens of cell types.
+Each matched file becomes its own query annotation and is fitted separately against the baseline annotations, never jointly with the other queries.
+
 Use the same SNP identifier mode and genome build throughout; see [SNP identity and genome build](../concepts/snp-identity-and-genome-build.md).
 
 ## Route A: one BED file per cell type

@@ -255,7 +255,8 @@ chr2	500000	620000
 Lines on chromosomes X, Y, M and MT, such as `chrX`, are skipped and counted, because LD scores use autosomes 1–22 only.
 See [BED intervals](../reference/formats/bed-intervals.md) for the full format.
 
-Put the query BED files in one directory and select them with a quoted glob:
+Put the query BED files in one directory and select them with a quoted glob, so that one command handles many files.
+Each file becomes its own query annotation and is tested separately against the baseline annotations:
 
 ```bash
 BASELINE_ANNOT_SOURCES="/path/to/baseline_v1.2/baseline.@.annot.gz"

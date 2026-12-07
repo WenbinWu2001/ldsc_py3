@@ -20,7 +20,8 @@ from .._core.columns import (
 )
 from ..errors import LDSCInputError, LDSCUserError
 from .build_evidence import (
-    build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames, text_options,
+    UNCOVERED_CHROMOSOME, build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames,
+    text_options,
 )
 from .build_inference import infer_chr_pos_build
 from .._runtime.paths import resolve_file_group, resolve_plink_prefix_group, split_cli_path_tokens
@@ -85,7 +86,12 @@ class GenomeBuildCheck:
             self.evidence.append(BuildEvidence(role, str(source), frozenset(), reason, True))
 
     def frames(self, role, source, frames, *, infer_unlabeled=True):
-        """Record frame declarations and infer unlabeled frames' per-chromosome samples."""
+        """Record frame declarations and infer each chromosome of unlabeled frames.
+
+        A chromosome the packaged reference table does not cover, such as X,
+        cannot be inferred; it is recorded as unchecked and takes the build
+        that the other evidence resolves.
+        """
         declared = False
 
         def unlabeled():
@@ -111,6 +117,10 @@ class GenomeBuildCheck:
                 self.unresolved(role, source, "no coordinate rows")
             for chrom, sample in samples.items():
                 label = f"{source} [chr{chrom}]"
+                if sample is None:
+                    self.evidence.append(BuildEvidence(
+                        role, label, frozenset(), f"{UNCOVERED_CHROMOSOME}; uses the workflow build", True))
+                    continue
                 try:
                     inference = infer_chr_pos_build(sample, context=label)
                     self.inferences.append((str(source), inference))

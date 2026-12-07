@@ -179,6 +179,7 @@ for the source build.
 
 Source `auto` checks raw source coordinates and the coordinate keep list together before QC, using the shared [genome-build policy](snp-identity-and-genome-build.md#genome-build-policy).
 A selected raw position column such as `--pos hg19_POS` declares the source build without coordinate inference, including in `--infer-only`.
+Rows on chromosomes that the packaged inference reference does not cover, such as X (`23`), are not checked and take the build inferred from the autosomes.
 Otherwise inference examines every row and retains the existing HM3 confidence criteria.
 A concrete `--source-genome-build hg19` or `hg38` must agree with declarations and supplies the build for unlabeled source positions without fresh inference.
 It does not convert positions or choose the output build.

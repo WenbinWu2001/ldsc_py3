@@ -216,6 +216,33 @@ def test_munge_preview_infers_the_build_of_a_dense_sorted_chromosome(tmp_path):
     assert result.source_genome_build == 'hg19', result.notes
 
 
+def test_munge_preview_infers_the_build_of_a_gwas_with_chromosome_23_rows(tmp_path):
+    # The packaged reference covers autosomes only; chromosome 23 (X) rows must not block inference.
+    from ldsc._sumstats.munger import main
+    raw = pd.concat([dense_sorted_chromosome(1, 'hg19'), pd.DataFrame({'CHR': '23', 'POS': range(2_700_000, 2_750_000, 100)})])
+    source = tmp_path / 'raw.tsv'
+    raw.assign(SNP='rs1', A1='A', A2='G', P=0.5, BETA=0.1, N=1000).to_csv(source, sep='\t', index=False)
+    result = main(['--raw-sumstats-file', str(source), '--output-dir', str(tmp_path / 'unused'),
+                   '--snp-identifier', 'chr_pos', '--source-genome-build', 'auto',
+                   '--output-genome-build', 'hg19', '--infer-only'])
+    assert result.source_genome_build == 'hg19', result.notes
+
+
+def test_chromosomes_outside_the_packaged_reference_are_unchecked():
+    from ldsc._genome.build_policy import GenomeBuildCheck
+    uncovered = pd.DataFrame({'CHR': ['X'] * 300 + ['Y'] * 20 + ['MT'] * 5, 'POS': range(1000, 1325)})
+    check = GenomeBuildCheck('auto', context='test')
+    check.frames('--raw-sumstats-file', 'raw', [pd.concat([coordinates(1, 'hg19'), uncovered])])
+    assert check.resolve() == 'hg19'
+    assert [(entry.source, entry.unchecked) for entry in check.evidence if not entry.builds] == [
+        ('raw [chrX]', True), ('raw [chrY]', True), ('raw [chrMT]', True)]
+    # Without a covered chromosome there is no checked evidence, so auto still fails.
+    only = GenomeBuildCheck('auto', context='test')
+    only.frames('--raw-sumstats-file', 'raw', [uncovered])
+    with pytest.raises(LDSCInputError, match='could not be inferred'):
+        only.resolve()
+
+
 def test_converter_explicit_build_is_authoritative():
     from ldsc._genome.build_policy import GenomeBuildCheck
     from ldsc._ldscore.legacy_converter import _resolve_output_coordinates

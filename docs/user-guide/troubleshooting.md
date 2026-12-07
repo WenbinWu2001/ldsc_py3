@@ -191,6 +191,8 @@ The same input flag can appear in multiple groups when its files disagree.
 Actual reports identify the files and evidence found in that run, explain each unresolved input, and include matching inputs as well as conflicting ones.
 Metadata declarations must be labeled as declarations rather than coordinate inference.
 An unchecked ordinary BED file is allowed to inherit a successfully resolved workflow build; the unchecked label is not itself an error.
+Likewise, a chromosome that the packaged inference reference does not cover, such as X, Y or the mitochondrial chromosome, is listed as `unchecked` with the reason "no packaged HM3 inference SNPs on this chromosome; uses the workflow build" and takes the build resolved from the input's other chromosomes.
+An input with rows only on such chromosomes has no checked evidence; declare its verified build with the command's build option.
 A generic coordinate keep-list that lacks sufficient inference evidence is an error under `auto`, even if all resolved inputs agree; it does not inherit their build.
 rsID-only keep-lists used for rsID filtering need no build validation and can be listed as `unchecked` with the reason "rsID filtering; no coordinate build required".
 Valid build metadata and matching build-specific position columns supply build evidence without coordinate re-inference.

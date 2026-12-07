@@ -20,6 +20,9 @@ from .._core.columns import RESTRICTION_HG19_POS_SPEC, RESTRICTION_HG38_POS_SPEC
 from .._core.coordinates import normalize_chr_pos_frame
 from .build_inference import packaged_candidate_positions
 
+# Why a chromosome outside the packaged reference table, such as X, is not checked.
+UNCOVERED_CHROMOSOME = "no packaged HM3 inference SNPs on this chromosome"
+
 # R2 matrix file names. ``_refpanel.r2_format.r2_matrix_file_paths`` owns them, but
 # this lower tier cannot import it; tests/refpanel/test_r2_matrix_chromosome.py
 # checks that the two spellings agree.
@@ -69,7 +72,9 @@ def candidate_rows(frames, *, context) -> dict:
     Each frame needs ``CHR`` and ``POS`` columns; rows with unusable
     coordinates are dropped. Returns ``{chromosome: rows}`` in order of first
     appearance, with an empty frame for a chromosome none of whose rows is a
-    candidate. Reader and normalization errors propagate to the caller.
+    candidate, and ``None`` for a chromosome the packaged table does not
+    cover (such as X, Y or MT), which cannot provide build evidence. Reader
+    and normalization errors propagate to the caller.
     """
     candidates = packaged_candidate_positions()
     found = {}
@@ -79,11 +84,11 @@ def candidate_rows(frames, *, context) -> dict:
             coordinate_policy="drop", min_position=0, logger=None,
         )
         for chrom, group in frame.groupby("CHR", sort=False):
-            positions = group["POS"].to_numpy(dtype="int64")
-            kept = found.setdefault(chrom, set())
-            if chrom in candidates:
+            kept = found.setdefault(chrom, set() if chrom in candidates else None)
+            if kept is not None:
+                positions = group["POS"].to_numpy(dtype="int64")
                 kept.update(positions[np.isin(positions, candidates[chrom])].tolist())
-    return {chrom: pd.DataFrame({"CHR": chrom, "POS": np.array(sorted(kept), dtype="int64")})
+    return {chrom: None if kept is None else pd.DataFrame({"CHR": chrom, "POS": np.array(sorted(kept), dtype="int64")})
             for chrom, kept in found.items()}
 
 

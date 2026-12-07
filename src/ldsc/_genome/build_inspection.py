@@ -16,7 +16,8 @@ from pyarrow import ArrowNotImplementedError
 import pyarrow.parquet as pq
 
 from .build_evidence import (
-    build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames, text_options,
+    UNCOVERED_CHROMOSOME, build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames,
+    text_options,
 )
 from .._runtime.artifacts import declared_result_file
 from .._core.columns import RESTRICTION_CHRPOS_SPEC_MAP, normalize_genome_build, resolve_optional_column
@@ -49,6 +50,8 @@ class _Inspection:
     # Each group describes one coordinate system. Named groups are alternatives.
     groups: dict[str, list[_Evidence]] = field(default_factory=dict)
     modes: set[str] = field(default_factory=set)
+    # Chromosomes that cannot be inferred, such as X; they leave the build known.
+    unchecked: list[str] = field(default_factory=list)
 
     def add(self, source, build=None, detail=_NO_EVIDENCE, *, group=""):
         self.groups.setdefault(group, []).append(_Evidence(str(source), build, detail))
@@ -70,6 +73,7 @@ class _Inspection:
         for label, entries in other.groups.items():
             self.groups.setdefault(label if group is None else group, []).extend(entries)
         self.modes.update(other.modes)
+        self.unchecked.extend(other.unchecked)
 
     def render(self):
         """Summarize complete evidence, distinguishing uncertainty from conflicts."""
@@ -96,6 +100,7 @@ class _Inspection:
                 + "\n".join(dict.fromkeys(conflicts))
                 + "\nCheck the listed declarations and coordinates; supply a consistent artifact."
             )
+        lines.extend(f"Not checked: {source} ({UNCOVERED_CHROMOSOME})." for source in self.unchecked)
         if self.modes and self.modes <= {"rsid", "rsid_allele_aware"}:
             lines.append(_RSID_NOTICE)
         return "\n".join(lines)
@@ -391,13 +396,17 @@ def _infer_frames(result: _Inspection, path: Path, frames) -> None:
     Every row is examined; only rows at candidate positions of the packaged
     reference table are retained (``candidate_rows()``). Reader errors
     propagate as input failures, while insufficient HM3 evidence becomes an
-    unknown result.
+    unknown result. A chromosome the packaged table does not cover is listed
+    as not checked and leaves the result unchanged.
     """
     samples = candidate_rows(frames, context=path)
-    if not samples:
+    if all(sample is None for sample in samples.values()):
         result.add(path)
     for chrom, sample in samples.items():
         source = f"{path} [chr{chrom}]"
+        if sample is None:
+            result.unchecked.append(source)
+            continue
         try:
             inference = infer_chr_pos_build(sample, context=source)
         except LDSCInputError:

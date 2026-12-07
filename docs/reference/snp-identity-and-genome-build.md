@@ -18,6 +18,7 @@ No new Python API is exported.
 Concrete metadata or build-specific position columns establish a declared build, using the existing build aliases.
 Otherwise, the build is inferred from the recognizable SNP coordinates of every relevant file/chromosome: every row is examined, and the rows at positions of the packaged inference reference must meet the HM3 criteria of at least 200 informative matches and at least 98% support.
 The inferred output includes the input coordinate basis; no coordinates are changed.
+Chromosomes that the packaged inference reference does not cover, such as X, are listed as `Not checked` and do not make the result `unknown`.
 Declared metadata is not independently verified.
 The helper reports the artifact's own coordinates rather than substituting an upstream source build.
 For example, a panel's emitted builds describe its outputs; `source_genome_build` does not replace them.
@@ -92,6 +93,9 @@ An input denser than these, such as an unfiltered sequencing call set, can fall 
 See `MIN_INSPECTED_REFERENCE_SNPS` and `DOMINANCE_THRESHOLD` in [_genome/build_inference.py](../../src/ldsc/_genome/build_inference.py).
 Successful inference for one input must not stop evidence collection for the remaining inputs or shards.
 Only rows at those positions count as evidence, so a mixture confined to rows away from them escapes detection.
+The packaged inference reference covers autosomes 1 to 22 only.
+A chromosome it does not cover, such as X, Y or the mitochondrial chromosome, cannot be inferred: it is recorded as unchecked and takes the build resolved from the remaining evidence, without a warning.
+An input with rows only on such chromosomes therefore has no checked evidence, and `auto` fails for it until its build is declared.
 
 ### Inference method and reference maps
 

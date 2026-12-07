@@ -281,6 +281,19 @@ def test_every_row_of_every_chromosome_contributes_evidence(tmp_path, capsys):
     assert cli.run_cli(["infer-genome-build", str(path)]) == 1
 
 
+def test_chromosomes_outside_the_packaged_reference_are_listed_as_not_checked(tmp_path, capsys):
+    uncovered = pd.DataFrame({"CHR": "X", "POS": range(1000, 1300)})
+    path = tmp_path / "with_x.tsv"
+    pd.concat([coordinates("hg19"), uncovered]).to_csv(path, sep="\t", index=False)
+    assert cli.run_cli(["infer-genome-build", str(path)]) == 0
+    output = capsys.readouterr().out
+    assert "Genome build: hg19 (inferred from SNP coordinates; 1-based)." in output
+    assert f"Not checked: {path} [chrX] (no packaged HM3 inference SNPs on this chromosome)." in output
+    uncovered.to_csv(path, sep="\t", index=False)
+    assert cli.run_cli(["infer-genome-build", str(path)]) == 0
+    assert "Genome build: unknown" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("token", ["missing.tsv", "../outside.tsv", "/must/not/read.tsv"])
 def test_selected_manifest_members_must_exist_inside_artifact(tmp_path, token):
     write_metadata(tmp_path, {"artifact_type": "annotation_projection", "genome_build": "hg19",

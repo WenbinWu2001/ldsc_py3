@@ -329,6 +329,12 @@ enrichment  coefficient_p  category
 ```
 
 The three gene lists have similar enrichment, but only the first has strong evidence of adding heritability beyond the baseline; it alone stays below 0.005, a Bonferroni threshold for the 10 queries.
+
+To plot the evidence for every query, run `ldsc plot --result-dir "${PARTITIONED_H2_OUTPUT_DIR}"`; it writes `plots/cell_type_query_pvalues.png` inside the result directory.
+For the same run it shows each gene list's $-\log_{10}$ `coefficient_p`, without a multiple-testing correction:
+
+![Query annotation evidence for mdd2025 and 10 gene lists: the neurodevelopmental-disorder gene list stands far to the right of the other nine](../assets/examples/mdd2025-query-evidence.png)
+
 The [partitioned heritability examples](workflows/partitioned-heritability.md#example-baseline-only) read this table, a baseline-only table and both figures in full.
 
 By default, any failed query stops the run without publishing results; `--continue-on-query-error` keeps the successful queries.

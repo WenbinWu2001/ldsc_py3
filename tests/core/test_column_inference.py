@@ -1,0 +1,132 @@
+import unittest
+import warnings
+
+
+from ldsc._core import columns as ci
+from ldsc._core.columns import (
+    POS_COLUMN_SPEC,
+    resolve_restriction_chr_pos_columns,
+    resolve_restriction_rsid_column,
+    resolve_required_column,
+)
+from ldsc.errors import LDSCInputError
+
+
+class ColumnInferenceTest(unittest.TestCase):
+    def _spec_by_canonical(self, specs, canonical):
+        for spec in specs:
+            if spec.canonical == canonical:
+                return spec
+        self.fail(f"Missing ColumnSpec for canonical field {canonical!r}")
+
+    def test_raw_sumstats_families_cover_legacy_and_current_aliases(self):
+        specs = getattr(ci, "RAW_SUMSTATS_REQUIRED_OR_OPTIONAL_SPECS", None)
+        self.assertIsNotNone(specs)
+        raw_lookup = ci.build_cleaned_alias_lookup(specs)
+        self.assertEqual(raw_lookup["MARKERID"], "SNP")
+        self.assertEqual(raw_lookup["N_CTRL"], "N_CON")
+        self.assertEqual(raw_lookup["N_CASE"], "N_CAS")
+
+        snp_spec = self._spec_by_canonical(specs, "SNP")
+        self.assertEqual(resolve_required_column(["MarkerID"], snp_spec), "MarkerID")
+        self.assertEqual(resolve_required_column(["rs_number"], snp_spec), "rs_number")
+        self.assertEqual(resolve_required_column(["snp_id"], snp_spec), "snp_id")
+        self.assertEqual(resolve_required_column(["id"], snp_spec), "id")
+
+        n_spec = self._spec_by_canonical(specs, "N")
+        self.assertEqual(resolve_required_column(["weight"], n_spec), "weight")
+
+        n_cas_spec = self._spec_by_canonical(specs, "N_CAS")
+        self.assertEqual(resolve_required_column(["ncas"], n_cas_spec), "ncas")
+        self.assertEqual(resolve_required_column(["N_case"], n_cas_spec), "N_case")
+        self.assertEqual(resolve_required_column(["Nca"], n_cas_spec), "Nca")
+
+        n_con_spec = self._spec_by_canonical(specs, "N_CON")
+        self.assertEqual(resolve_required_column(["ncon"], n_con_spec), "ncon")
+        self.assertEqual(resolve_required_column(["N_ctrl"], n_con_spec), "N_ctrl")
+        self.assertEqual(resolve_required_column(["Nco"], n_con_spec), "Nco")
+
+        info_spec = self._spec_by_canonical(specs, "INFO")
+        self.assertEqual(resolve_required_column(["IMPINFO"], info_spec), "IMPINFO")
+
+        frq_spec = self._spec_by_canonical(specs, "FRQ")
+        self.assertEqual(resolve_required_column(["frq_u"], frq_spec), "frq_u")
+
+        chr_spec = self._spec_by_canonical(specs, "CHR")
+        self.assertEqual(resolve_required_column(["#CHROM"], chr_spec), "#CHROM")
+        self.assertEqual(resolve_required_column(["CHROM"], chr_spec), "CHROM")
+
+        pos_spec = self._spec_by_canonical(specs, "POS")
+        self.assertEqual(resolve_required_column(["BP"], pos_spec), "BP")
+
+        signed_specs = getattr(ci, "RAW_SUMSTATS_SIGNED_STAT_SPECS", None)
+        self.assertIsNotNone(signed_specs)
+        beta_spec = self._spec_by_canonical(signed_specs, "BETA")
+        self.assertEqual(resolve_required_column(["effects"], beta_spec), "effects")
+
+    def test_external_and_internal_families_have_different_strictness(self):
+        annotation_specs = getattr(ci, "ANNOTATION_METADATA_SPECS", None)
+        self.assertIsNotNone(annotation_specs)
+        annotation_pos = self._spec_by_canonical(annotation_specs, "POS")
+        self.assertEqual(resolve_required_column(["BP"], annotation_pos), "BP")
+
+        restriction_specs = getattr(ci, "RESTRICTION_RSID_SPECS", None)
+        self.assertIsNotNone(restriction_specs)
+        restriction_snp = self._spec_by_canonical(restriction_specs, "SNP")
+        self.assertEqual(resolve_required_column(["MarkerID"], restriction_snp), "MarkerID")
+        self.assertEqual(resolve_required_column(["rs_id"], restriction_snp), "rs_id")
+        self.assertEqual(resolve_required_column(["id"], restriction_snp), "id")
+
+        internal_snp = ci.INTERNAL_SUMSTATS_ARTIFACT_SPEC_MAP["SNP"]
+        internal_pos = ci.INTERNAL_SUMSTATS_ARTIFACT_SPEC_MAP["POS"]
+        with self.assertRaises(LDSCInputError):
+            resolve_required_column(["CHR", "rsid", "POS", "Z"], internal_snp)
+        with self.assertRaises(LDSCInputError):
+            resolve_required_column(["CHR", "SNP", "BP", "Z"], internal_pos)
+
+    def test_resolve_required_column_logs_when_alias_maps_to_canonical_field(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertLogs("LDSC.columns", level="DEBUG") as captured:
+                column = resolve_required_column(
+                    ["CHR", "BP", "SNP"],
+                    POS_COLUMN_SPEC,
+                    context="test-position-alias",
+                )
+
+        self.assertEqual(column, "BP")
+        self.assertEqual(caught, [])
+        self.assertTrue(all(record.levelname == "DEBUG" for record in captured.records))
+        self.assertIn("canonical field 'POS'", captured.output[0])
+        self.assertIn("input column 'BP'", captured.output[0])
+
+    def test_resolve_restriction_rsid_column_uses_registry_aliases(self):
+        self.assertEqual(
+            resolve_restriction_rsid_column(["variant", "rs_id", "other"], context="test-restrict-rsid"),
+            "rs_id",
+        )
+
+    def test_resolve_restriction_chr_pos_columns_prefers_matching_build_position(self):
+        self.assertEqual(
+            resolve_restriction_chr_pos_columns(
+                ["chr", "bp", "hg19_pos"],
+                genome_build="hg19",
+                context="test-restrict-chr-pos",
+            ),
+            ("chr", "hg19_pos"),
+        )
+
+    def test_resolve_restriction_chr_pos_columns_accepts_build_specific_position_alias(self):
+        self.assertEqual(
+            resolve_restriction_chr_pos_columns(
+                ["rsID", "chr", "hg19_pos", "other"],
+                genome_build="hg19",
+                context="test-restrict-hg19-pos",
+            ),
+            ("chr", "hg19_pos"),
+        )
+
+
+def test_maf_alias_family_is_folded_only():
+    # MAF (folded) does not absorb FRQ/FREQ, which are oriented frequencies.
+    assert ci.MAF_COLUMN_ALIASES == ("MAF",)

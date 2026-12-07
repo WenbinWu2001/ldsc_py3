@@ -1,0 +1,303 @@
+# Genotype readers derive from legacy LDSC ldscore/ldscore.py; GPLv3 (LICENSE).
+# Upstream authors and Python 3 port credit are in NOTICE. Modified 2026-06:
+# extracted readers and added selective streaming; 2026-09: reader lifetime;
+# 2026-10: exact LD windows independent of the chunk size; LD-score block
+# sums moved to _ldscore/compute.py; 2026-11: rewind(), the keep-index
+# bounds checks reject negative indices and index n and m, and the
+# in-memory base class is merged into PlinkBEDFile.
+# See NOTICE for attribution and dated modifications.
+
+"""PLINK genotype reader.
+
+Selective reads apply sample and SNP filters before genotype normalization.
+In-memory readers close the BED file after loading retained genotypes;
+streaming readers keep it open until their owner calls ``close()``. The
+reader supplies standardized genotypes through ``nextSNPs``; the LD-score
+block sums over them are ``ld_scores_from_genotypes`` in ``_ldscore/compute.py``.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+try:  # pragma: no cover - optional dependency
+    import bitarray as ba
+except ImportError:  # pragma: no cover - optional dependency
+    ba = None
+
+from ..errors import EmptyReferenceSNPs, LDSCConfigError, LDSCDependencyError, LDSCInputError, LDSCInternalError
+
+
+if ba is not None:
+    class PlinkBEDFile:
+        """Interface for PLINK .bed format."""
+
+        def __init__(self, fname, n, snp_list, keep_snps=None, keep_indivs=None, mafMin=None,
+                     streaming=False):
+            """Load, filter, and normalize one PLINK BED genotype matrix.
+
+            When ``streaming`` is true the retained genotype bitarray is never
+            materialized; ``nextSNPs`` decodes each batch directly from disk. Only
+            ``build-r2-matrix`` opts in, and only for unrestricted builds where the
+            kept set spans the whole chromosome.
+            """
+            self._streaming = bool(streaming)
+            self._fh = None
+            self._bedcode = {
+                2: ba.bitarray("11"),
+                9: ba.bitarray("10"),
+                1: ba.bitarray("01"),
+                0: ba.bitarray("00"),
+            }
+            try:
+                self.m = len(snp_list.IDList)
+                self.n = n
+                self.genotype_qc_removed = 0
+                self.maf_removed = 0
+                self.mafMin = mafMin if mafMin is not None else 0
+                self._currentSNP = 0
+                self.nru = self.__read__(fname, self.m, n)
+                if keep_indivs is not None:
+                    keep_indivs = np.array(keep_indivs, dtype="int")
+                    if np.any((keep_indivs < 0) | (keep_indivs >= self.n)):
+                        raise LDSCInputError(
+                            "PLINK BED loading could not apply the individual keep list: at least "
+                            "one keep_indivs index is outside the `.fam` sample range. Most likely "
+                            "the keep list was built from a different PLINK sample set. Use a keep "
+                            "file from the same `.fam` file."
+                        )
+                    self.n = self.__filter_indivs__(keep_indivs)
+                    if self.n <= 0:
+                        raise LDSCInputError(
+                            "PLINK BED loading retained no individuals after sample filtering. "
+                            "Most likely the keep list IDs do not match the `.fam` file. Check "
+                            "FID/IID values and use a keep file from the same PLINK sample set."
+                        )
+                if keep_snps is not None:
+                    keep_snps = np.array(keep_snps, dtype="int")
+                    if np.any((keep_snps < 0) | (keep_snps >= self.m)):
+                        raise LDSCInputError(
+                            "PLINK BED loading could not apply the SNP keep list: at least one "
+                            "keep_snps index is outside the `.bim` SNP range. Most likely SNP "
+                            "indices were built from a different PLINK prefix. Rebuild the keep "
+                            "list from the same `.bim` file."
+                        )
+                (self.geno, self.m, self.kept_snps, self.freq) = self.__filter_snps_maf__(
+                    self.m, self.n, self.mafMin, keep_snps
+                )
+                if self.m <= 0:
+                    error = EmptyReferenceSNPs(
+                        "PLINK BED loading retained no SNPs after SNP/MAF filtering. Most likely "
+                        "the SNP restriction, chromosome selection, or MAF threshold removed every "
+                        "variant. Check the selected SNP list, MAF threshold, and reference panel for a usable intersection. "
+                        "Change intended filters only if the resulting SNP population is appropriate for the analysis."
+                    )
+                    # The reader is never returned, so its removal counts travel with the error.
+                    error.genotype_qc_removed, error.maf_removed = self.genotype_qc_removed, self.maf_removed
+                    raise error
+                self.maf = np.minimum(self.freq, np.ones(self.m) - self.freq)
+            except BaseException:
+                self.close()
+                raise
+            if not self._streaming:
+                self.close()
+
+        def rewind(self):
+            """Restart ``nextSNPs`` at the first retained SNP for another traversal."""
+            self._currentSNP = 0
+
+        def close(self):
+            """Close the BED file; in-memory genotype batches remain usable."""
+            if self._fh is not None:
+                self._fh.close()
+
+        def __read__(self, fname, m, n):
+            """Open the BED file, validate the header, and record geometry.
+
+            The payload is decoded on demand from disk (see ``_source_snp_bits``),
+            so the whole-chromosome bitarray is never materialized. The retained,
+            individual-filtered bitarray that ``nextSNPs`` reads is built lazily by
+            ``__filter_snps_maf__``.
+            """
+            if not fname.endswith(".bed"):
+                raise LDSCInputError(
+                    f"PLINK BED loading expected a `.bed` file, got '{fname}'. Most "
+                    "likely the PLINK prefix points at the wrong file. Pass the prefix "
+                    "without extension so LDSC3 can open `<prefix>.bed`."
+                )
+            fh = open(fname, "rb")
+            self._fh = fh
+            magicNumber = ba.bitarray(endian="little")
+            magicNumber.fromfile(fh, 2)
+            bedMode = ba.bitarray(endian="little")
+            bedMode.fromfile(fh, 1)
+            if magicNumber != ba.bitarray("0011011011011000"):
+                raise LDSCInputError(
+                    f"PLINK BED file '{fname}' has an unrecognized magic number. Most "
+                    "likely the file is not a PLINK BED file or is corrupted. Regenerate "
+                    "the PLINK binary files and retry."
+                )
+            if bedMode != ba.bitarray("10000000"):
+                raise LDSCInputError(
+                    f"PLINK BED file '{fname}' is not in SNP-major mode. Most likely it "
+                    "was written in an unsupported PLINK layout. Regenerate it in the "
+                    "default SNP-major BED format."
+                )
+            e = (4 - n % 4) if n % 4 != 0 else 0
+            nru = n + e
+            self._data_start = 3
+            self._nru_source = nru
+            self._source_bytes_per_snp = 2 * nru // 8
+            self._pending_keep_indivs = None
+            fh.seek(0, 2)
+            file_size = fh.tell()
+            expected = self._data_start + m * self._source_bytes_per_snp
+            if file_size != expected:
+                raise LDSCInputError(
+                    f"PLINK BED file '{fname}' has {file_size} bytes, expected {expected}. "
+                    "Most likely the `.bed`, `.bim`, and `.fam` files are not a matched "
+                    "set or the BED file is truncated. Use a consistent PLINK prefix and "
+                    "regenerate the binary files if needed."
+                )
+            return nru
+
+        def _source_snp_bits(self, source_index):
+            """Return one SNP's bits, individual-subset when keep_indivs is active.
+
+            Reads only this SNP's bytes from disk. With no individual filter the
+            full source bits (length ``2 * nru_source``) are returned; otherwise the
+            result has length ``2 * self.nru`` for the kept individuals, packed as
+            the former ``__filter_indivs__`` did.
+            """
+            self._fh.seek(self._data_start + source_index * self._source_bytes_per_snp)
+            raw = ba.bitarray(endian="little")
+            raw.fromfile(self._fh, self._source_bytes_per_snp)
+            keep = self._pending_keep_indivs
+            if keep is None:
+                return raw
+            nru_src = self._nru_source
+            z = ba.bitarray(2 * self.nru, endian="little")
+            z.setall(0)
+            for e, i in enumerate(keep):
+                z[2 * e::2 * self.nru] = raw[2 * i::2 * nru_src]
+                z[2 * e + 1::2 * self.nru] = raw[2 * i + 1::2 * nru_src]
+            return z
+
+        def __filter_indivs__(self, keep_indivs):
+            """Record the individual filter and compute kept-sample geometry.
+
+            No genotype copy is made; individuals are subset per SNP during the
+            on-demand read in ``__filter_snps_maf__``, so the raw and filtered
+            bitarrays never coexist.
+            """
+            self._pending_keep_indivs = [int(i) for i in keep_indivs]
+            n_new = len(self._pending_keep_indivs)
+            e = (4 - n_new % 4) if n_new % 4 != 0 else 0
+            self.nru = n_new + e
+            return n_new
+
+        def __filter_snps_maf__(self, m, n, mafMin, keep_snps):
+            """Select SNPs by keep list and MAF, reading each SNP from disk.
+
+            Each candidate SNP is read from source (and individual-subset) on
+            demand, then counted. In the default (in-RAM) mode survivors are packed
+            into the retained bitarray; in streaming mode only the kept-SNP/MAF
+            bookkeeping is built and the genotypes stay on disk. Either way the
+            whole-chromosome payload is never held in memory.
+            """
+            if keep_snps is None:
+                keep_snps = range(m)
+            m_poly = 0
+            genotype_qc_removed = 0
+            maf_removed = 0
+            y = None if self._streaming else ba.bitarray()
+            kept_snps = []
+            freq = []
+            for j in keep_snps:
+                z = self._source_snp_bits(int(j))
+                A = z[0::2]
+                a = A.count()
+                B = z[1::2]
+                b = B.count()
+                c = (A & B).count()
+                major_ct = b + c
+                n_nomiss = n - a + c
+                f = major_ct / (2 * n_nomiss) if n_nomiss > 0 else 0
+                het_miss_ct = a + b - 2 * c
+                maf = np.minimum(f, 1 - f)
+                # Drop monomorphic/missing SNPs as genotype QC, then apply the
+                # user MAF floor inclusively (MAF >= mafMin).
+                if maf <= 0 or het_miss_ct >= n:
+                    genotype_qc_removed += 1
+                elif maf < mafMin:
+                    maf_removed += 1
+                else:
+                    freq.append(f)
+                    if not self._streaming:
+                        y += z
+                    m_poly += 1
+                    kept_snps.append(int(j))
+            self.genotype_qc_removed = genotype_qc_removed
+            self.maf_removed = maf_removed
+            return (y, m_poly, kept_snps, freq)
+
+        def nextSNPs(self, b, dtype=np.float64):
+            """Return the next ``b`` standardized SNP columns from the BED stream.
+
+            ``dtype`` selects the working precision of the decoded and standardized
+            genotype matrix. It defaults to ``float64`` so the in-PLINK LD-score
+            path is bit-for-bit unchanged; the reference-panel builder passes
+            ``float32`` to halve the carry-over block's memory footprint.
+            """
+            try:
+                b = int(b)
+                if b <= 0:
+                    raise LDSCConfigError(
+                        f"PLINK BED batch read received invalid b={b}. Most likely the "
+                        "SNP batch size was set to zero or a negative value. Pass a "
+                        "positive SNP batch size."
+                    )
+            except TypeError:
+                raise LDSCConfigError(
+                    f"PLINK BED batch read received non-integer b={b!r}. Most likely a "
+                    "Python caller passed an invalid batch size. Pass a positive integer."
+                ) from None
+            if self._currentSNP + b > self.m:
+                remaining = self.m - self._currentSNP
+                raise LDSCInternalError(
+                    f"PLINK BED batch read requested {b} SNPs but only {remaining} remain. "
+                    "Most likely LD-window traversal asked past the retained SNP matrix. "
+                    "Re-run with DEBUG logging and report the traceback."
+                )
+            c = self._currentSNP
+            n = self.n
+            nru = self.nru
+            if self._streaming:
+                snp_bits = ba.bitarray(endian="little")
+                for k in range(c, c + b):
+                    snp_bits += self._source_snp_bits(self.kept_snps[k])
+            else:
+                snp_bits = self.geno[2 * c * nru:2 * (c + b) * nru]
+            X = np.array(list(snp_bits.decode(self._bedcode)), dtype=dtype).reshape((b, nru)).T
+            X = X[0:n, :]
+            Y = np.zeros(X.shape, dtype=dtype)
+            for j in range(0, b):
+                newsnp = X[:, j]
+                ii = newsnp != 9
+                avg = np.mean(newsnp[ii])
+                newsnp[np.logical_not(ii)] = avg
+                denom = np.std(newsnp)
+                if denom == 0:
+                    denom = 1
+                Y[:, j] = (newsnp - avg) / denom
+            self._currentSNP += b
+            return Y
+else:
+    class PlinkBEDFile:  # pragma: no cover - dependency-gated fallback
+        """Fallback PLINK reader that raises when `bitarray` is unavailable."""
+        def __init__(self, *args, **kwargs):
+            """Raise an informative import error for dependency-gated PLINK support."""
+            raise LDSCDependencyError(
+                "PLINK LD-score support could not open genotype data because bitarray is not installed. "
+                "Most likely PLINK reference-panel mode was requested in an environment missing the optional "
+                "dependency. Install bitarray or use an R2 matrix as the reference panel."
+            )

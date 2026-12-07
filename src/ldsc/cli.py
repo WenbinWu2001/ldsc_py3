@@ -1,36 +1,43 @@
-"""Unified CLI for the refactored LDSC package.
+"""Unified CLI for the LDSC3 package.
 
 Core functionality:
-    Provide one command surface for annotation building, parquet
-    reference-panel generation, LD-score calculation, summary-statistics
-    munging, and regression workflows.
+    Provide one command surface for annotation building, R2 matrix
+    generation, LD-score calculation, summary-statistics
+    munging, regression, result plotting, and liability-scale post-processing.
 
 Overview
 --------
-The refactored package intentionally exposes a single command, ``ldsc``, with
+LDSC3 intentionally exposes a single command, ``ldsc``, with
 subcommands grouped by user task rather than by historical script name. This
 module owns only argument parsing and dispatch. Scientific work remains in the
-public workflow modules, including the standalone parquet reference-panel
-builder added during the restructuring pass.
+public workflow modules; the plotting runtime remains behind lazy workflow
+imports.
 """
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
+from importlib import import_module
 import logging
+import shlex
 import sys
 from typing import Sequence
 
-from . import annotation_builder, gene_ldscore_index, ldscore_calculator, r2_query, ref_panel_builder
-from ._logging import (
+from ._runtime.cli_help import CLIHelpFormatter
+from ._runtime.workflow_logging import (
+    cli_command,
     install_cli_console_handler,
     last_workflow_log_path,
     remove_cli_console_handler,
     reset_workflow_log_path,
 )
-from .errors import LDSCError, LDSCUserError
+from .errors import LDSCUserError
 
 LOGGER = logging.getLogger("LDSC.cli")
+# Exit 1 with a one-line "Error:" report; any other exception is an internal error (exit 2).
+# Besides LDSCUserError, builtin ValueError and ImportError and the OS path errors count as
+# user errors, so a malformed input that pandas rejects is reported as one.
 _USER_ERROR_TYPES = (
     LDSCUserError,
     ValueError,
@@ -40,19 +47,69 @@ _USER_ERROR_TYPES = (
     ImportError,
 )
 
-# Single source of truth for the subcommand list shown in `ldsc --help`. Used by
-# both the full parser and the lightweight help parser so the two cannot drift.
-_SUBCOMMAND_HELP = {
-    "annotate": "Project BED files to SNP-level query annotations.",
-    "ldscore": "Compute LD scores.",
-    "build-ref-panel": "Build standard parquet reference panels.",
-    "build-gene-ldscore-index": "Build an exact disjoint-atom gene LD-score index.",
-    "convert-ldsc2-ldscores": "Convert selected LDSC2 LD-score suites to LDSC3 format.",
-    "munge-sumstats": "Munge GWAS summary statistics.",
-    "h2": "Estimate heritability from munged sumstats and LD scores.",
-    "partitioned-h2": "Estimate partitioned heritability by looping over query annotations.",
-    "rg": "Estimate genetic correlation.",
-    "query-r2": "Query R2 for SNP pairs from a reference panel.",
+@dataclass(frozen=True)
+class _Command:
+    """One ``ldsc`` subcommand.
+
+    ``module`` is a module path relative to this package, imported only when
+    the command's parser is built or the command runs, so ``ldsc --help`` does
+    not import the SciPy-heavy workflows. A module that parses its own
+    arguments provides ``build_parser()`` and ``main(argv)``; otherwise
+    ``add_arguments`` fills a no-abbreviation parser and ``run`` takes the
+    parsed namespace. ``read_only`` commands write nothing and open no
+    workflow log, so their errors give no workflow-log advice.
+
+    A command's successful-run notices are printed to stderr by its
+    command-line side once the run has returned, never by the workflow, so
+    Python entry points print none: a module's ``main(argv)`` prints them, and
+    for a ``run`` command ``notices`` names the module function that takes
+    the returned result and prints them.
+    """
+
+    help: str
+    module: str
+    add_arguments: str | None = None
+    run: str | None = None
+    read_only: bool = False
+    notices: str | None = None
+
+
+# The subcommands, in `ldsc --help` order.
+_COMMANDS = {
+    "infer-genome-build": _Command(
+        "Inspect an artifact's genome build without writing files.",
+        "._genome.build_inspection", "add_inspection_arguments", "run_inspection_from_args", read_only=True,
+    ),
+    "annotate": _Command("Find SNPs covered by BED intervals or gene boundaries.", "._annotation.builder"),
+    "ldscore": _Command("Compute LD scores.", "._ldscore.workflow"),
+    "build-r2-matrix": _Command("Build pairwise R2 matrices from PLINK genotypes.", "._refpanel.builder"),
+    "build-gene-ldscore-index": _Command("Build a reusable gene LD-score index.", "._ldscore.gene_index.build"),
+    "convert-legacy-ldscores": _Command(
+        "Convert selected legacy LD-score suites to LDSC3 format.", "._ldscore.legacy_converter",
+    ),
+    "munge-sumstats": _Command("Munge GWAS summary statistics.", "._sumstats.munger"),
+    "h2": _Command(
+        "Estimate heritability from munged summary statistics and LD scores.",
+        "._regression.commands", "add_h2_arguments", "run_h2_from_args",
+    ),
+    "partitioned-h2": _Command(
+        "Estimate partitioned heritability with independent query models.",
+        "._regression.commands", "add_partitioned_h2_arguments", "run_partitioned_h2_from_args",
+    ),
+    "quantile-h2": _Command(
+        "Summarize fitted heritability across annotation quantiles.",
+        "._regression.quantile_h2", "add_quantile_h2_arguments", "run_quantile_h2_from_args",
+    ),
+    "rg": _Command(
+        "Estimate genetic correlation.", "._regression.commands", "add_rg_arguments", "run_rg_from_args",
+        notices="emit_rg_notices",
+    ),
+    "query-r2-matrix": _Command("Look up R2 for SNP pairs in an R2 matrix.", "._refpanel.query"),
+    "convert-h2-scale": _Command(
+        "Convert a saved observed-scale SNP heritability estimate to liability scale.",
+        "._regression.h2_scale", "add_convert_h2_scale_arguments", "run_convert_h2_scale_from_args",
+    ),
+    "plot": _Command("Plot a saved LDSC3 result.", "._plotting.dispatch", "add_plot_arguments", "run_plot_from_args"),
 }
 
 
@@ -61,75 +118,40 @@ class _NoAbbrevArgumentParser(argparse.ArgumentParser):
 
     def __init__(self, *args, **kwargs):
         kwargs.setdefault("allow_abbrev", False)
+        kwargs.setdefault("formatter_class", CLIHelpFormatter)
         super().__init__(*args, **kwargs)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the top-level ``ldsc`` command parser.
+def _command_parser(name: str) -> argparse.ArgumentParser:
+    """Return the parser that ``ldsc <name>`` parses its arguments with.
 
-    Returns
-    -------
-    argparse.ArgumentParser
-        Parser whose subcommands mirror the supported public workflows.
+    Only the command's own workflow module is imported.
     """
-    parser = _NoAbbrevArgumentParser(prog="ldsc", description="LDSC command line interface.")
-    subparsers = parser.add_subparsers(dest="command", required=True, parser_class=_NoAbbrevArgumentParser)
-
-    annotate_parser = subparsers.add_parser("annotate", help=_SUBCOMMAND_HELP["annotate"])
-    annotation_builder.add_annotate_arguments(annotate_parser)
-
-    ldscore_parser = subparsers.add_parser("ldscore", help=_SUBCOMMAND_HELP["ldscore"])
-    _copy_actions(ldscore_parser, ldscore_calculator.build_parser())
-
-    ref_panel_parser = subparsers.add_parser("build-ref-panel", help=_SUBCOMMAND_HELP["build-ref-panel"])
-    _copy_actions(ref_panel_parser, ref_panel_builder.build_parser())
-
-    gene_index_parser = subparsers.add_parser(
-        "build-gene-ldscore-index", help=_SUBCOMMAND_HELP["build-gene-ldscore-index"]
-    )
-    _copy_actions(gene_index_parser, gene_ldscore_index.build_parser())
-
-    converter_parser = subparsers.add_parser(
-        "convert-ldsc2-ldscores", help=_SUBCOMMAND_HELP["convert-ldsc2-ldscores"]
-    )
-    legacy_ldscore_converter = _load_legacy_ldscore_converter()
-    _copy_actions(converter_parser, legacy_ldscore_converter.build_parser())
-
-    sumstats_munger = _load_sumstats_munger()
-    munge_parser = subparsers.add_parser("munge-sumstats", help=_SUBCOMMAND_HELP["munge-sumstats"])
-    _copy_actions(munge_parser, sumstats_munger.kernel_parser())
-
-    regression_runner = _load_regression_runner()
-    h2_parser = subparsers.add_parser("h2", help=_SUBCOMMAND_HELP["h2"])
-    regression_runner.add_h2_arguments(h2_parser)
-
-    partitioned_parser = subparsers.add_parser("partitioned-h2", help=_SUBCOMMAND_HELP["partitioned-h2"])
-    regression_runner.add_partitioned_h2_arguments(partitioned_parser)
-
-    rg_parser = subparsers.add_parser("rg", help=_SUBCOMMAND_HELP["rg"])
-    regression_runner.add_rg_arguments(rg_parser)
-
-    query_r2_parser = subparsers.add_parser("query-r2", help=_SUBCOMMAND_HELP["query-r2"])
-    _copy_actions(query_r2_parser, r2_query.build_parser())
+    command = _COMMANDS[name]
+    module = import_module(command.module, __package__)
+    if command.add_arguments is None:
+        return module.build_parser()
+    parser = _NoAbbrevArgumentParser(prog=f"ldsc {name}")
+    getattr(module, command.add_arguments)(parser)
     return parser
 
 
 def _build_top_level_parser() -> argparse.ArgumentParser:
     """Build a parser that only lists subcommands, for help and usage messages.
 
-    The runtime help, no-argument, and unknown-command paths use this instead of
-    :func:`build_parser` so that ``ldsc --help`` does not import the SciPy-heavy
-    regression and munging workflows just to print the subcommand list.
+    The runtime help, no-argument, and unknown-command paths use this so that
+    ``ldsc --help`` does not import the SciPy-heavy regression and munging
+    workflows just to print the subcommand list.
 
     Returns
     -------
     argparse.ArgumentParser
         Parser exposing the subcommand names and one-line help only.
     """
-    parser = _NoAbbrevArgumentParser(prog="ldsc", description="LDSC command line interface.")
+    parser = _NoAbbrevArgumentParser(prog="ldsc", description="LDSC3 command line interface.")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for name, help_text in _SUBCOMMAND_HELP.items():
-        subparsers.add_parser(name, help=help_text)
+    for name, command in _COMMANDS.items():
+        subparsers.add_parser(name, help=command.help)
     return parser
 
 
@@ -148,67 +170,41 @@ def main(argv: Sequence[str] | None = None):
         Workflow-specific result object returned by the dispatched subcommand.
     """
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv:
-        command = argv[0]
-        subargv = argv[1:]
-        if command == "annotate":
-            return annotation_builder.main(subargv)
-        if command == "ldscore":
-            return ldscore_calculator.main(subargv)
-        if command == "build-ref-panel":
-            return ref_panel_builder.main(subargv)
-        if command == "build-gene-ldscore-index":
-            return gene_ldscore_index.main(subargv)
-        if command == "convert-ldsc2-ldscores":
-            legacy_ldscore_converter = _load_legacy_ldscore_converter()
-            return legacy_ldscore_converter.main(subargv)
-        if command == "query-r2":
-            return r2_query.main(subargv)
-        if command == "munge-sumstats":
-            sumstats_munger = _load_sumstats_munger()
-            return sumstats_munger.main(subargv)
-        if command == "h2":
-            regression_runner = _load_regression_runner()
-            parser = _NoAbbrevArgumentParser(prog="ldsc h2", description="Estimate heritability from munged sumstats and LD scores.")
-            regression_runner.add_h2_arguments(parser)
-            parsed = parser.parse_args(subargv)
-            result = regression_runner.run_h2_from_args(parsed)
-            _print_table_stdout_if_needed(parsed, result)
-            return result
-        if command == "partitioned-h2":
-            regression_runner = _load_regression_runner()
-            parser = _NoAbbrevArgumentParser(
-                prog="ldsc partitioned-h2",
-                description="Estimate partitioned heritability by looping over query annotations.",
-            )
-            regression_runner.add_partitioned_h2_arguments(parser)
-            parsed = parser.parse_args(subargv)
-            result = regression_runner.run_partitioned_h2_from_args(parsed)
-            _print_table_stdout_if_needed(parsed, result)
-            return result
-        if command == "rg":
-            regression_runner = _load_regression_runner()
-            parser = _NoAbbrevArgumentParser(prog="ldsc rg", description="Estimate genetic correlation.")
-            regression_runner.add_rg_arguments(parser)
-            parsed = parser.parse_args(subargv)
-            result = regression_runner.run_rg_from_args(parsed)
-            _print_rg_stdout_if_needed(parsed, result)
-            return result
-    # Only top-level help, no arguments, or an unknown command reach this point;
-    # every valid subcommand is dispatched above without importing the heavy
-    # workflow modules. The lightweight parser keeps this path fast: it always
-    # exits here, printing help or an argparse error.
-    _build_top_level_parser().parse_args(argv)
+    command = _COMMANDS.get(argv[0]) if argv else None
+    if command is None:
+        # Top-level help, no arguments, or an unknown command: the lightweight
+        # parser prints help or an argparse error and exits without importing
+        # any workflow module. It accepts a leading "--" ("ldsc -- h2") without
+        # running anything, so that form is an error too.
+        parser = _build_top_level_parser()
+        parser.parse_args(argv)
+        parser.error(f"{argv[0]!r} is not a command; put the command first, as in 'ldsc h2 --help'")
+    module = import_module(command.module, __package__)
+    if command.add_arguments is None:
+        return module.main(argv[1:])
+    from ._runtime.workflow_kwargs import parse_command_line
+
+    result = getattr(module, command.run)(parse_command_line(_command_parser(argv[0]), argv[1:]))
+    if command.notices is not None:
+        getattr(module, command.notices)(result)
+    return result
 
 
 def run_cli(argv: Sequence[str] | None = None) -> int:
-    """Run the CLI with a clean user-error boundary and traceback logging."""
+    """Run the CLI with a clean user-error boundary and traceback logging.
+
+    The workflow decides whether a failed run leaves a failure marker and
+    where; the marker records this command line.
+    """
     cli_mode = argv is None
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     if cli_mode:
         reset_workflow_log_path()
         install_cli_console_handler()
+    result = None
     try:
-        main(argv)
+        with cli_command(shlex.join(["ldsc", *raw_argv])):
+            result = main(argv)
     except SystemExit as exc:
         if exc.code is None:
             return 0
@@ -219,95 +215,30 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     except _USER_ERROR_TYPES as exc:
         LOGGER.error(f"Error: {exc}")
         return 1
-    except LDSCError as exc:
-        _log_internal_error(exc)
-        return 2
     except Exception as exc:
-        _log_internal_error(exc)
+        _log_internal_error(exc, workflow_advice=not _read_only(raw_argv))
         return 2
     finally:
+        close = getattr(result, "close", None)
+        if callable(close):
+            close()
         if cli_mode:
             remove_cli_console_handler()
     return 0
 
 
-def _log_internal_error(exc: BaseException) -> None:
+def _read_only(argv: Sequence[str]) -> bool:
+    """Return whether ``argv`` names a subcommand that writes nothing."""
+    command = _COMMANDS.get(argv[0]) if argv else None
+    return command is not None and command.read_only
+
+
+def _log_internal_error(exc: BaseException, *, workflow_advice: bool = True) -> None:
     """Emit a concise internal-error line; full traceback is in the run log file."""
-    log_path = last_workflow_log_path()
+    log_path = last_workflow_log_path() if workflow_advice else None
     pointer = f" See {log_path} for the full traceback." if log_path else ""
-    LOGGER.error(f"Internal error while running ldsc: {exc}.{pointer}")
-
-
-def _run_annotate(args: argparse.Namespace):
-    """Dispatch the ``annotate`` subcommand."""
-    return annotation_builder.run_annotate_from_args(args)
-
-
-def _print_rg_stdout_if_needed(args: argparse.Namespace, result) -> None:
-    """Print concise rg output for no-output-dir CLI runs."""
-    if getattr(args, "output_dir", None):
-        return
-    rg = getattr(result, "rg", None)
-    if rg is not None:
-        _print_table_stdout_if_needed(args, rg)
-
-
-def _print_table_stdout_if_needed(args: argparse.Namespace, table) -> None:
-    """Print a compact TSV table for no-output-dir regression CLI runs."""
-    if getattr(args, "output_dir", None):
-        return
-    if hasattr(table, "to_csv"):
-        table.to_csv(sys.stdout, sep="\t", index=False, na_rep="NaN")
-
-
-def _copy_actions(target: argparse.ArgumentParser, source: argparse.ArgumentParser) -> None:
-    """Clone option actions from ``source`` onto ``target``.
-
-    This keeps the unified CLI aligned with the feature parsers defined in the
-    workflow modules without duplicating every flag definition in two places.
-    """
-    for action in source._actions:
-        if action.dest == "help":
-            continue
-        option_strings = list(action.option_strings)
-        kwargs = {
-            "dest": action.dest,
-            "default": action.default,
-            "required": action.required,
-            "help": action.help,
-        }
-        if getattr(action, "choices", None) is not None:
-            kwargs["choices"] = action.choices
-        if getattr(action, "type", None) is not None:
-            kwargs["type"] = action.type
-        if getattr(action, "nargs", None) is not None:
-            kwargs["nargs"] = action.nargs
-        if action.const is not None:
-            kwargs["const"] = action.const
-        if action.__class__.__name__ == "_StoreTrueAction":
-            target.add_argument(*option_strings, action="store_true", default=action.default, help=action.help)
-        elif action.__class__.__name__ == "_StoreFalseAction":
-            target.add_argument(*option_strings, action="store_false", default=action.default, help=action.help)
-        else:
-            target.add_argument(*option_strings, **kwargs)
-
-
-def _load_regression_runner():
-    """Import the regression workflow lazily for SciPy-light entry paths."""
-    from . import regression_runner
-
-    return regression_runner
-
-
-def _load_sumstats_munger():
-    """Import the munging workflow lazily for SciPy-light entry paths."""
-    from . import sumstats_munger
-
-    return sumstats_munger
-
-
-def _load_legacy_ldscore_converter():
-    """Import the legacy converter lazily for lightweight top-level help."""
-    from . import legacy_ldscore_converter
-
-    return legacy_ldscore_converter
+    hint = " --log-level DEBUG adds developer context if the run needs to be reproduced." if workflow_advice else ""
+    LOGGER.error(
+        f"Internal error while running ldsc: {exc}.{pointer} "
+        f"Report the command and package version with this error and any saved traceback.{hint}"
+    )

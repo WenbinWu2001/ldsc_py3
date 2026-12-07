@@ -1,0 +1,912 @@
+"""Validate gene coordinate catalogs and resolve gene-list annotations in bulk.
+
+The catalog supplied by the user, or embedded in a gene LD-score index, is the
+only gene-resolution authority. Catalog coordinates remain one-based in public
+diagnostics and are converted once to zero-based half-open intervals for SNP
+projection. This module is pure workflow logic: it does not log or write files.
+"""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass
+import gzip
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .._core.chromosomes import AUTOSOMES
+from .._core.regions import load_preset_intervals
+from ..errors import LDSCInputError
+
+
+CATALOG_REQUIRED_COLUMNS = ("gene_id", "gene_name", "chrom", "start", "end", "genome_build")
+CATALOG_ISSUE_COLUMNS = (
+    "source",
+    "catalog_line",
+    "gene_id",
+    "gene_name",
+    "chrom",
+    "start",
+    "end",
+    "genome_build",
+    "field",
+    "reason",
+    "related_catalog_lines",
+    "observed_value",
+    "details",
+    "repair",
+)
+AUDIT_COLUMNS = (
+    "argument",
+    "input_role",
+    "query",
+    "source",
+    "source_ordinal",
+    "line",
+    "input_gene",
+    "match_type",
+    "canonical_gene_id",
+    "catalog_lines",
+    "disposition",
+    "reason",
+    "chrom",
+    "start",
+    "end",
+    "details",
+    "coverage_status",
+    "reference_snp_count",
+)
+SUMMARY_COLUMNS = (
+    "argument",
+    "input_role",
+    "query",
+    "source",
+    "source_ordinal",
+    "source_status",
+    "source_reasons",
+    "resolution_policy",
+    "nonblank_input_rows",
+    "uniquely_resolved_rows",
+    "rejected_rows",
+    "unique_resolved_genes",
+    "duplicate_rows",
+    "excluded_genes",
+    "zero_support_genes",
+    "genes_with_snp_support",
+    "resolution_fraction",
+    "coverage_status",
+    "selected_genes",
+    "covered_genes",
+    "uncovered_genes",
+    "missing_chromosomes",
+    "uncovered_gene_ids",
+)
+RESOLVED_ONLY_REASONS = frozenset(
+    {
+        "unmatched_identifier",
+        "ambiguous_gene_name",
+        "identifier_namespace_conflict",
+        "catalog_duplicate_id",
+        "catalog_invalid_coordinates",
+        "outside_supported_chromosome",
+    }
+)
+_CATALOG_TROUBLESHOOTING = "https://wenbinwu2001.github.io/ldsc_py3/user-guide/troubleshooting.html#common-gene-coordinate-catalog-is-not-valid"
+_SHOWN_CATALOG_DEFECTS = 5
+_BUILD_ALIASES = {
+    "hg19": "hg19",
+    "hg37": "hg19",
+    "grch37": "hg19",
+    "hg38": "hg38",
+    "grch38": "hg38",
+}
+
+
+class GeneCatalogValidationError(LDSCInputError):
+    """Catalog validation failure carrying the complete repairable issue table."""
+
+    def __init__(self, message: str, issues: pd.DataFrame):
+        super().__init__(message)
+        self.issues = issues.loc[:, CATALOG_ISSUE_COLUMNS].copy()
+
+    def __reduce__(self):
+        # quantile-h2 loads the catalog in a worker process; the table, and the
+        # worker's traceback note in __dict__, must survive the return trip.
+        return type(self), (self.args[0], self.issues), self.__dict__
+
+
+@dataclass(frozen=True)
+class GeneCatalog:
+    """Normalized one-build gene-coordinate resolution authority."""
+
+    frame: pd.DataFrame
+    source: str
+    genome_build: str
+    issues: pd.DataFrame
+
+    @classmethod
+    def load(cls, path: str | Path, *, require_canonical: bool = False) -> "GeneCatalog":
+        """Load a required TSV/TSV.GZ catalog and validate its full contents."""
+        source_path = Path(path)
+        source = source_path.name
+
+        def file_error(exc, problem, reason, observed_value, repair):
+            issues = _single_catalog_issue(source, reason=reason, field="file", observed_value=observed_value,
+                                           repair=repair)
+            return GeneCatalogValidationError(
+                f"{problem}: {exc}. Other causes & fixes: {_CATALOG_TROUBLESHOOTING}", issues
+            )
+
+        try:
+            payload = source_path.read_bytes()
+        except OSError as exc:
+            raise file_error(exc, f"Could not read gene coordinate catalog '{source}'", "catalog_unreadable",
+                             str(exc).replace(str(source_path), source), "Make the catalog readable and rerun.") from exc
+        try:
+            raw = gzip.decompress(payload) if source.lower().endswith(".gz") else payload
+        except (OSError, EOFError) as exc:
+            raise file_error(exc, f"Gene coordinate catalog '{source}' is not a readable gzip TSV", "catalog_unparseable",
+                             "invalid gzip stream", "Regenerate the .tsv.gz catalog as a valid gzip-compressed TSV.") from exc
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise file_error(exc, f"Gene coordinate catalog '{source}' is not valid UTF-8", "catalog_unparseable",
+                             "invalid UTF-8", "Encode the catalog as UTF-8 and rerun.") from exc
+
+        frame, parse_issues = _parse_catalog_text(text, source)
+        if frame is None:
+            if parse_issues["reason"].eq("missing_required_column").any():
+                # One list of columns reads better than catalog_defect_message's one defect and repair per column.
+                missing = ", ".join(parse_issues.loc[parse_issues["reason"].eq("missing_required_column"), "field"])
+                message = (
+                    f"Gene coordinate catalog '{source}' is missing required columns: {missing}. Repair: Give the "
+                    "catalog a tab-separated header that names every required column; the rows are checked only "
+                    f"after that. Other causes & fixes: {_CATALOG_TROUBLESHOOTING}"
+                )
+            else:
+                message = catalog_defect_message(
+                    f"Gene coordinate catalog '{source}' is structurally unusable", parse_issues
+                )
+            raise GeneCatalogValidationError(
+                message,
+                parse_issues,
+            )
+        normalized, validation_issues = _validate_catalog_rows(frame, source)
+        issues = _sort_catalog_issues(pd.concat([parse_issues, validation_issues], ignore_index=True))
+        structural = issues["reason"].isin(
+            {
+                "catalog_unreadable",
+                "catalog_unparseable",
+                "malformed_catalog_row",
+                "missing_required_column",
+                "missing_genome_build",
+                "conflicting_genome_build",
+                "unsupported_genome_build",
+                "validation_incomplete",
+            }
+        )
+        if structural.any() or (require_canonical and not issues.empty):
+            scope = "canonical" if require_canonical else "structurally valid"
+            raise GeneCatalogValidationError(
+                catalog_defect_message(f"Gene coordinate catalog '{source}' is not {scope}", issues), issues
+            )
+        genome_build = str(normalized["genome_build"].dropna().iloc[0])
+        return cls(
+            frame=normalized.reset_index(drop=True),
+            source=source,
+            genome_build=genome_build,
+            issues=issues.reset_index(drop=True),
+        )
+
+    @classmethod
+    def from_embedded_frame(cls, frame: pd.DataFrame, *, source: str = "gene_catalog.parquet") -> "GeneCatalog":
+        """Validate an embedded one-based catalog through the canonical path."""
+        required = set(CATALOG_REQUIRED_COLUMNS) | {"catalog_line"}
+        missing = sorted(required - set(frame.columns))
+        if missing:
+            issues = pd.DataFrame(
+                [
+                    _catalog_issue_dict(
+                        source,
+                        catalog_line=1,
+                        field=column,
+                        reason="missing_required_column",
+                        observed_value="",
+                        repair=f"Rebuild the index with a catalog containing '{column}'.",
+                    )
+                    for column in missing
+                ],
+                columns=CATALOG_ISSUE_COLUMNS,
+            )
+            raise GeneCatalogValidationError(
+                f"Embedded gene coordinate catalog '{source}' is missing required columns: {', '.join(missing)}. "
+                "Repair: Rebuild the gene LD-score index from a canonical gene coordinate catalog. "
+                f"Other causes & fixes: {_CATALOG_TROUBLESHOOTING}",
+                issues,
+            )
+        if frame.empty:
+            issues = _single_catalog_issue(
+                source,
+                reason="catalog_unparseable",
+                field="file",
+                observed_value="empty embedded catalog",
+                repair="Rebuild the index from a nonempty canonical gene coordinate catalog.",
+            )
+            raise GeneCatalogValidationError(
+                catalog_defect_message(f"Embedded gene coordinate catalog '{source}' is empty", issues), issues
+            )
+        catalog_lines = pd.to_numeric(frame["catalog_line"], errors="coerce")
+        invalid_lines = (
+            catalog_lines.isna()
+            | catalog_lines.lt(2)
+            | catalog_lines.mod(1).ne(0)
+            | catalog_lines.duplicated(keep=False)
+        )
+        if invalid_lines.any():
+            issue_rows = []
+            for index in frame.index[invalid_lines]:
+                value = frame.at[index, "catalog_line"]
+                issue_rows.append(
+                    _catalog_issue_dict(
+                        source,
+                        catalog_line=(value if pd.notna(value) else pd.NA),
+                        row=frame.loc[index],
+                        field="catalog_line",
+                        reason="catalog_unparseable",
+                        observed_value=("" if pd.isna(value) else str(value)),
+                        details=(
+                            "embedded catalog_line values must be unique integer physical "
+                            "data lines greater than or equal to 2"
+                        ),
+                        repair="Rebuild the index from the original gene coordinate catalog.",
+                    )
+                )
+            issues = _sort_catalog_issues(
+                pd.DataFrame(issue_rows, columns=CATALOG_ISSUE_COLUMNS)
+            )
+            raise GeneCatalogValidationError(
+                catalog_defect_message(
+                    f"Embedded gene coordinate catalog '{source}' has invalid catalog_line values", issues
+                ),
+                issues,
+            )
+        prepared = frame.loc[:, CATALOG_REQUIRED_COLUMNS].copy()
+        prepared["catalog_line"] = catalog_lines.astype("Int64")
+        normalized, issues = _validate_catalog_rows(prepared, source)
+        issues = _sort_catalog_issues(issues)
+        if not issues.empty:
+            raise GeneCatalogValidationError(
+                catalog_defect_message(f"Embedded gene coordinate catalog '{source}' is not canonical", issues),
+                issues,
+            )
+        return cls(
+            frame=normalized.reset_index(drop=True),
+            source=source,
+            genome_build=str(normalized["genome_build"].iloc[0]),
+            issues=issues,
+        )
+
+
+@dataclass(frozen=True)
+class GeneSourceSelection:
+    """Unique usable genes selected for one focal or control source."""
+
+    input_role: str
+    argument: str
+    query: str
+    source: str
+    source_ordinal: int
+    canonical_gene_ids: tuple[str, ...]
+    catalog_indices: tuple[int, ...]
+    intervals: tuple[tuple[str, int, int], ...]
+
+
+
+
+def gene_list_query_name(path: str | Path) -> str:
+    """Derive a stable query name from one gene-list basename."""
+    name = Path(path).name
+    if name.lower().endswith(".gz"):
+        name = name[:-3]
+    for suffix in (".txt", ".tsv", ".list"):
+        if name.lower().endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def select_index_eligible_gene_indices(
+    catalog: GeneCatalog,
+    *,
+    gene_exclude_regions: str = "none",
+) -> tuple[int, ...]:
+    """Return canonical catalog rows not removed by the index exclusion policy."""
+    if gene_exclude_regions not in {"none", "mhc"}:
+        raise LDSCInputError("gene_exclude_regions must be 'none' or 'mhc'.")
+    eligible = catalog.frame["_catalog_valid"].copy()
+    if gene_exclude_regions == "mhc":
+        eligible &= ~_mhc_overlap_mask(catalog.frame, catalog.genome_build)
+    return tuple(eligible.index[eligible].astype(int))
+
+
+def _parse_catalog_text(text: str, source: str) -> tuple[pd.DataFrame | None, pd.DataFrame]:
+    physical = [
+        (line_number, line)
+        for line_number, line in enumerate(text.splitlines(), start=1)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not physical:
+        issues = _single_catalog_issue(
+            source,
+            reason="catalog_unparseable",
+            field="file",
+            observed_value="empty catalog",
+            repair="Provide a headered TSV with gene-coordinate rows.",
+        )
+        return None, issues
+    header_line, header_text = physical[0]
+    try:
+        header = [value.strip() for value in next(csv.reader([header_text], delimiter="\t"))]
+    except csv.Error as exc:
+        issues = _single_catalog_issue(
+            source,
+            catalog_line=header_line,
+            reason="catalog_unparseable",
+            field="header",
+            observed_value=header_text,
+            details=str(exc),
+            repair="Regenerate a valid tab-delimited header.",
+        )
+        return None, issues
+    duplicate_headers = sorted(
+        {value for value in header if header.count(value) > 1}
+    )
+    if duplicate_headers:
+        issues = _single_catalog_issue(
+            source,
+            catalog_line=header_line,
+            reason="catalog_unparseable",
+            field="header",
+            observed_value=",".join(duplicate_headers),
+            details="column names must be unique",
+            repair="Regenerate the header with each required column exactly once.",
+        )
+        return None, issues
+    missing = [column for column in CATALOG_REQUIRED_COLUMNS if column not in header]
+    if missing:
+        issue_rows = [
+                _catalog_issue_dict(
+                    source,
+                    catalog_line=header_line,
+                    field=column,
+                    reason="missing_required_column",
+                    observed_value="",
+                    repair=f"Add the required '{column}' column without changing coordinate semantics.",
+                )
+                for column in missing
+            ]
+        issue_rows.append(
+            _catalog_issue_dict(
+                source,
+                catalog_line=header_line,
+                field="validation",
+                reason="validation_incomplete",
+                observed_value=",".join(missing),
+                details="row and global canonicality checks were not run because required columns are absent",
+                repair="Add the missing columns, then rerun catalog validation to reveal any remaining defects.",
+            )
+        )
+        issues = pd.DataFrame(issue_rows, columns=CATALOG_ISSUE_COLUMNS)
+        return None, issues
+    if len(physical) == 1:
+        issues = _single_catalog_issue(
+            source,
+            catalog_line=header_line,
+            reason="catalog_unparseable",
+            field="file",
+            observed_value="header without data rows",
+            repair="Provide at least one gene-coordinate row below the header.",
+        )
+        return None, issues
+    records: list[dict[str, Any]] = []
+    parse_issues: list[dict[str, Any]] = []
+    for line_number, raw_line in physical[1:]:
+        try:
+            values = next(csv.reader([raw_line], delimiter="\t"))
+        except csv.Error as exc:
+            values = []
+            parse_issues.append(
+                _catalog_issue_dict(
+                    source,
+                    catalog_line=line_number,
+                    field="row",
+                    reason="malformed_catalog_row",
+                    observed_value=raw_line,
+                    details=str(exc),
+                    repair="Regenerate this row as valid tab-delimited text.",
+                )
+            )
+        if len(values) != len(header):
+            parse_issues.append(
+                _catalog_issue_dict(
+                    source,
+                    catalog_line=line_number,
+                    field="row",
+                    reason="malformed_catalog_row",
+                    observed_value=raw_line,
+                    details=f"expected {len(header)} fields, found {len(values)}",
+                    repair="Make this row contain exactly one value for every header column.",
+                )
+            )
+            values = (values + [""] * len(header))[: len(header)]
+        record = dict(zip(header, values, strict=True))
+        record["catalog_line"] = line_number
+        records.append(record)
+    frame = pd.DataFrame(records, columns=[*header, "catalog_line"])
+    issues = pd.DataFrame(parse_issues, columns=CATALOG_ISSUE_COLUMNS)
+    return frame, issues
+
+
+def _validate_catalog_rows(frame: pd.DataFrame, source: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    normalized = frame.copy()
+    normalized["catalog_line"] = pd.to_numeric(normalized["catalog_line"], errors="coerce").astype("Int64")
+    for column in CATALOG_REQUIRED_COLUMNS:
+        normalized[column] = normalized[column].fillna("").astype(str).str.strip()
+    raw = normalized.loc[:, CATALOG_REQUIRED_COLUMNS].copy()
+    normalized["genome_build"] = raw["genome_build"].str.lower().map(_BUILD_ALIASES)
+    chrom_text = raw["chrom"].str.lower().str.replace(r"^chr", "", regex=True)
+    chrom_numeric = pd.to_numeric(chrom_text.where(chrom_text.str.fullmatch(r"[0-9]+")), errors="coerce")
+    normalized["chrom"] = chrom_numeric.astype("Int64").astype("string")
+    normalized["start"] = pd.to_numeric(
+        raw["start"].where(raw["start"].str.fullmatch(r"[0-9]+")), errors="coerce"
+    ).astype("Int64")
+    normalized["end"] = pd.to_numeric(
+        raw["end"].where(raw["end"].str.fullmatch(r"[0-9]+")), errors="coerce"
+    ).astype("Int64")
+    normalized["start0"] = normalized["start"] - 1
+
+    issues: list[dict[str, Any]] = []
+
+    def add_mask(mask: pd.Series, field: str, reason: str, repair: str, details: str = "") -> None:
+        for index in normalized.index[mask.fillna(False)]:
+            issues.append(
+                _catalog_issue_dict(
+                    source,
+                    catalog_line=normalized.at[index, "catalog_line"],
+                    row=raw.loc[index],
+                    field=field,
+                    reason=reason,
+                    observed_value=raw.at[index, field] if field in raw.columns else "",
+                    details=details,
+                    repair=repair,
+                )
+            )
+
+    add_mask(raw["gene_id"].eq(""), "gene_id", "missing_gene_id", "Restore the authoritative gene ID or remove the row upstream.")
+    add_mask(raw["genome_build"].eq(""), "genome_build", "missing_genome_build", "Declare hg19/GRCh37 or hg38/GRCh38 for every row.")
+    add_mask(
+        raw["genome_build"].ne("") & normalized["genome_build"].isna(),
+        "genome_build",
+        "unsupported_genome_build",
+        "Use hg19/GRCh37 or hg38/GRCh38 coordinates.",
+    )
+    valid_builds = normalized["genome_build"].dropna().unique()
+    if len(valid_builds) > 1:
+        add_mask(
+            normalized["genome_build"].notna(),
+            "genome_build",
+            "conflicting_genome_build",
+            "Regenerate the catalog from one internally consistent genome build.",
+            details="catalog contains both hg19 and hg38 declarations",
+        )
+    invalid_chrom = raw["chrom"].ne("") & chrom_numeric.isna()
+    add_mask(invalid_chrom, "chrom", "invalid_chromosome", "Use an autosomal chromosome label from 1 through 22.")
+    outside_chrom = chrom_numeric.notna() & ~normalized["chrom"].isin(AUTOSOMES)
+    add_mask(outside_chrom, "chrom", "outside_supported_chromosome", "Remove non-autosomal rows for this workflow.")
+    invalid_start = normalized["start"].isna() | normalized["start"].lt(1)
+    add_mask(invalid_start, "start", "invalid_start", "Use an integer one-based start greater than or equal to 1.")
+    invalid_end = normalized["end"].isna() | normalized["end"].lt(1)
+    add_mask(invalid_end, "end", "invalid_end", "Use an integer one-based inclusive end greater than or equal to 1.")
+    end_before = normalized["start"].notna() & normalized["end"].notna() & normalized["end"].lt(normalized["start"])
+    add_mask(end_before, "end", "end_before_start", "Correct the interval so end is greater than or equal to start.")
+
+    _append_duplicate_issues(issues, normalized, raw, source, "gene_id", "duplicate_gene_id", allow_blank=False)
+    _append_duplicate_issues(issues, normalized, raw, source, "gene_name", "duplicate_gene_name", allow_blank=True)
+    _append_namespace_issues(issues, normalized, raw, source)
+
+    issue_frame = pd.DataFrame(issues, columns=CATALOG_ISSUE_COLUMNS)
+    duplicate_ids = normalized["gene_id"].ne("") & normalized["gene_id"].duplicated(keep=False)
+    row_issue_reasons = issue_frame[issue_frame["catalog_line"].notna()].groupby("catalog_line", sort=False)["reason"].agg(
+        lambda values: ",".join(dict.fromkeys(values.astype(str)))
+    ) if not issue_frame.empty else pd.Series(dtype=str)
+    normalized["_row_issue_reasons"] = normalized["catalog_line"].map(row_issue_reasons).fillna("")
+    normalized["_duplicate_gene_id"] = duplicate_ids.to_numpy()
+    duplicate_id_lines = _related_catalog_lines(normalized, duplicate_ids, "gene_id")
+    normalized["_duplicate_gene_id_lines"] = normalized["gene_id"].map(duplicate_id_lines).fillna("")
+    normalized["_outside_supported_chromosome"] = (invalid_chrom | outside_chrom).to_numpy()
+    coordinate_problem = invalid_chrom | outside_chrom | invalid_start | invalid_end | end_before
+    normalized["_catalog_valid"] = (
+        raw["gene_id"].ne("")
+        & normalized["genome_build"].notna()
+        & ~duplicate_ids
+        & ~coordinate_problem
+    )
+    return normalized, _sort_catalog_issues(issue_frame)
+
+
+def _related_catalog_lines(normalized: pd.DataFrame, mask: pd.Series, field: str) -> pd.Series:
+    """Return the sorted, comma-joined catalog lines of the ``mask`` rows that share each ``field`` value."""
+    return normalized.loc[mask].groupby(field, sort=False)["catalog_line"].agg(
+        lambda lines: ",".join(str(int(value)) for value in sorted(lines.dropna().astype(int)))
+    )
+
+
+def _append_duplicate_issues(
+    issues: list[dict[str, Any]],
+    normalized: pd.DataFrame,
+    raw: pd.DataFrame,
+    source: str,
+    field: str,
+    reason: str,
+    *,
+    allow_blank: bool,
+) -> None:
+    values = normalized[field]
+    duplicate = values.duplicated(keep=False) & (values.ne("") if allow_blank else pd.Series(True, index=values.index))
+    if not duplicate.any():
+        return
+    related = _related_catalog_lines(normalized, duplicate, field)
+    for index in normalized.index[duplicate]:
+        issues.append(
+            _catalog_issue_dict(
+                source,
+                catalog_line=normalized.at[index, "catalog_line"],
+                row=raw.loc[index],
+                field=field,
+                reason=reason,
+                related_catalog_lines=related[normalized.at[index, field]],
+                observed_value=raw.at[index, field],
+                details=f"{field} must identify at most one catalog row",
+                repair=f"Regenerate the catalog so {field} is unique.",
+            )
+        )
+
+
+def _append_namespace_issues(
+    issues: list[dict[str, Any]],
+    normalized: pd.DataFrame,
+    raw: pd.DataFrame,
+    source: str,
+) -> None:
+    ids = normalized.loc[normalized["gene_id"].ne(""), ["gene_id", "catalog_line"]].rename(
+        columns={"gene_id": "token", "catalog_line": "id_line"}
+    )
+    names = normalized.loc[normalized["gene_name"].ne(""), ["gene_name", "catalog_line"]].rename(
+        columns={"gene_name": "token", "catalog_line": "name_line"}
+    )
+    conflicts = ids.merge(names, on="token", how="inner")
+    conflicts = conflicts[conflicts["id_line"] != conflicts["name_line"]]
+    if conflicts.empty:
+        return
+    for token, group in conflicts.groupby("token", sort=True):
+        lines = sorted(set(group["id_line"].astype(int)) | set(group["name_line"].astype(int)))
+        related = ",".join(str(value) for value in lines)
+        for line in lines:
+            index = normalized.index[normalized["catalog_line"].astype("Int64").eq(line)][0]
+            issues.append(
+                _catalog_issue_dict(
+                    source,
+                    catalog_line=line,
+                    row=raw.loc[index],
+                    field="gene_id,gene_name",
+                    reason="identifier_namespace_conflict",
+                    related_catalog_lines=related,
+                    observed_value=token,
+                    details="token is a gene ID on one row and a gene name on another",
+                    repair="Use disjoint gene-ID and gene-name namespaces in the catalog transformation.",
+                )
+            )
+
+
+
+
+_CANDIDATE_COLUMNS = [
+    "_catalog_index",
+    "gene_id",
+    "gene_name",
+    "catalog_line",
+    "chrom",
+    "start",
+    "end",
+    "start0",
+    "_catalog_valid",
+    "_duplicate_gene_id",
+    "_duplicate_gene_id_lines",
+    "_outside_supported_chromosome",
+    "_row_issue_reasons",
+]
+
+
+def resolution_candidates(catalog: GeneCatalog) -> pd.DataFrame:
+    """Return the catalog rows that submitted identifiers are matched against, with their catalog index."""
+    return catalog.frame.reset_index().rename(columns={"index": "_catalog_index"}).loc[:, _CANDIDATE_COLUMNS]
+
+
+def summary_source_masks(summary: pd.DataFrame):
+    """Return a function mapping ``(input_role, source_ordinal)`` to that source's Boolean summary-row mask.
+
+    The masks equal comparing both columns, without scanning the summary once per source.
+    """
+    rows: dict[tuple, list[int]] = {}
+    for position, key in enumerate(zip(summary["input_role"].to_numpy(), summary["source_ordinal"].to_numpy())):
+        rows.setdefault(key, []).append(position)
+
+    def mask(input_role, source_ordinal):
+        selected = np.zeros(len(summary), dtype=bool)
+        selected[rows.get((input_role, source_ordinal), [])] = True
+        return selected
+
+    return mask
+
+
+def resolve_gene_rows(
+    rows: pd.DataFrame,
+    catalog: GeneCatalog,
+    candidates: pd.DataFrame,
+    gene_exclude_regions: str,
+) -> pd.DataFrame:
+    """Resolve one chunk of submitted rows against ``candidates``, the run's ``resolution_candidates(catalog)``.
+
+    Each row gets its own match, disposition and reason. Rows that resolve to
+    a gene already seen are not marked here: the staged resolver
+    (``gene_query_storage.resolve_gene_lists_staged``) marks every later
+    occurrence of a gene across the whole source as a duplicate.
+    """
+    if rows.empty:
+        return pd.DataFrame(columns=AUDIT_COLUMNS)
+    working = rows.copy().reset_index(drop=True)
+    working["_row_id"] = np.arange(len(working), dtype=int)
+    resolvable = working.loc[working["_malformed"].eq(False), ["_row_id", "input_gene"]]
+    id_matches = resolvable.merge(
+        candidates, left_on="input_gene", right_on="gene_id", how="inner", sort=False
+    )
+    id_matches["_via"] = "gene_id"
+    name_matches = resolvable.merge(
+        candidates, left_on="input_gene", right_on="gene_name", how="inner", sort=False
+    )
+    name_matches["_via"] = "gene_name"
+    candidates = pd.concat([id_matches, name_matches], ignore_index=True)
+    candidates = candidates.drop_duplicates(["_row_id", "_catalog_index", "_via"])
+
+    audit = working[["argument", "input_role", "query", "source", "source_ordinal", "line", "input_gene"]].copy()
+    audit["match_type"] = "unmatched"
+    audit["canonical_gene_id"] = pd.NA
+    audit["catalog_lines"] = pd.NA
+    audit["disposition"] = "rejected"
+    audit["reason"] = "unmatched_identifier"
+    audit["chrom"] = pd.NA
+    audit["start"] = pd.NA
+    audit["end"] = pd.NA
+    audit["details"] = pd.NA
+    malformed = working["_malformed"].to_numpy()
+    audit.loc[malformed, ["match_type", "reason", "details"]] = [
+        "unmatched",
+        "malformed_input",
+        "expected exactly one identifier field; remove tab-separated extra fields",
+    ]
+
+    if not candidates.empty:
+        unique_candidates = candidates.sort_values(["_row_id", "catalog_line", "_via"]).drop_duplicates(
+            ["_row_id", "_catalog_index"]
+        )
+        via_counts = candidates.groupby(["_row_id", "_via"], sort=False).size().unstack(fill_value=0)
+        groups = unique_candidates.groupby("_row_id", sort=False)
+        stats = groups.agg(
+            candidate_count=("_catalog_index", "nunique"),
+            duplicate_id=("_duplicate_gene_id", "max"),
+            duplicate_id_lines=("_duplicate_gene_id_lines", "first"),
+            catalog_valid=("_catalog_valid", "all"),
+            outside_supported=("_outside_supported_chromosome", "max"),
+        )
+        stats["id_count"] = via_counts.get("gene_id", pd.Series(0, index=stats.index)).reindex(stats.index, fill_value=0)
+        stats["name_count"] = via_counts.get("gene_name", pd.Series(0, index=stats.index)).reindex(stats.index, fill_value=0)
+        catalog_lines = (
+            unique_candidates.assign(_line=unique_candidates["catalog_line"].astype("Int64").astype(str))
+            .groupby("_row_id", sort=False)["_line"]
+            .agg(",".join)
+        )
+        conflict_ids = (
+            unique_candidates[["_row_id", "gene_id"]]
+            .drop_duplicates()
+            .sort_values(["_row_id", "gene_id"])
+            .groupby("_row_id", sort=False)["gene_id"]
+            .agg(",".join)
+        )
+        stats["catalog_lines"] = catalog_lines
+        stats["conflict_ids"] = conflict_ids
+        stats["match_type"] = np.where(stats["candidate_count"].gt(1), "ambiguous", np.where(stats["id_count"].gt(0), "gene_id", "gene_name"))
+        stats["reason"] = ""
+        duplicate_id = stats["duplicate_id"].astype(bool) & (
+            stats["id_count"].gt(0) | stats["candidate_count"].eq(1)
+        )
+        no_id_ambiguous = stats["candidate_count"].gt(1) & stats["id_count"].eq(0)
+        namespace = (
+            stats["candidate_count"].gt(1)
+            & stats["id_count"].gt(0)
+            & ~duplicate_id
+        )
+        stats.loc[duplicate_id, "reason"] = "catalog_duplicate_id"
+        stats.loc[no_id_ambiguous, "reason"] = "ambiguous_gene_name"
+        stats.loc[namespace, "reason"] = "identifier_namespace_conflict"
+        outside = stats["candidate_count"].eq(1) & stats["reason"].eq("") & stats["outside_supported"].astype(bool)
+        stats.loc[outside, "reason"] = "outside_supported_chromosome"
+        invalid = stats["candidate_count"].eq(1) & stats["reason"].eq("") & ~stats["catalog_valid"].astype(bool)
+        stats.loc[invalid, "reason"] = "catalog_invalid_coordinates"
+
+        unique_rows = unique_candidates.drop_duplicates("_row_id").set_index("_row_id")
+        matched_ids = stats.index
+        audit.loc[matched_ids, "match_type"] = stats["match_type"]
+        audit.loc[matched_ids, "catalog_lines"] = stats["catalog_lines"]
+        audit.loc[matched_ids, "reason"] = stats["reason"]
+        conflicts = stats["candidate_count"].gt(1)
+        audit.loc[stats.index[conflicts], "details"] = "conflicting gene IDs: " + stats.loc[conflicts, "conflict_ids"]
+        duplicate_id_conflicts = stats["reason"].eq("catalog_duplicate_id")
+        audit.loc[stats.index[duplicate_id_conflicts], "catalog_lines"] = stats.loc[
+            duplicate_id_conflicts, "duplicate_id_lines"
+        ]
+        audit.loc[stats.index[duplicate_id_conflicts], "details"] = (
+            "duplicate gene ID on catalog lines "
+            + stats.loc[duplicate_id_conflicts, "duplicate_id_lines"]
+        )
+        unique = stats["candidate_count"].eq(1)
+        unique_index = stats.index[unique]
+        audit.loc[unique_index, "canonical_gene_id"] = unique_rows.loc[unique_index, "gene_id"].to_numpy()
+        audit.loc[unique_index, "chrom"] = unique_rows.loc[unique_index, "chrom"].to_numpy()
+        audit.loc[unique_index, "start"] = unique_rows.loc[unique_index, "start"].to_numpy()
+        audit.loc[unique_index, "end"] = unique_rows.loc[unique_index, "end"].to_numpy()
+        invalid_unique = unique & stats["reason"].ne("") & ~duplicate_id_conflicts
+        audit.loc[stats.index[invalid_unique], "details"] = unique_rows.loc[stats.index[invalid_unique], "_row_issue_reasons"].to_numpy()
+
+    usable = audit["reason"].eq("") & audit["canonical_gene_id"].notna()
+    audit.loc[usable, "disposition"] = "retained"
+    if gene_exclude_regions == "mhc" and usable.any():
+        mhc_mask = _mhc_overlap_mask(audit.loc[usable], catalog.genome_build)
+        excluded_indices = audit.loc[usable].index[mhc_mask.to_numpy()]
+        audit.loc[excluded_indices, "disposition"] = "excluded"
+        audit.loc[excluded_indices, "reason"] = "excluded_gene_region"
+        audit.loc[excluded_indices, "details"] = "Unpadded gene interval overlaps the MHC exclusion."
+
+    audit["_role_order"] = audit["input_role"].map({"focal": 0, "control": 1})
+    audit = audit.sort_values(["_role_order", "source_ordinal", "line"], kind="stable").drop(columns="_role_order")
+    return audit.reindex(columns=AUDIT_COLUMNS).reset_index(drop=True)
+
+
+def _mhc_overlap_mask(frame: pd.DataFrame, genome_build: str) -> pd.Series:
+    regions = load_preset_intervals(("mhc",), genome_build).intervals
+    result = pd.Series(False, index=frame.index)
+    for chrom, intervals in regions.items():
+        same_chrom = frame["chrom"].astype(str).eq(str(chrom))
+        if not same_chrom.any():
+            continue
+        start0 = pd.to_numeric(frame.loc[same_chrom, "start"], errors="coerce") - 1
+        end = pd.to_numeric(frame.loc[same_chrom, "end"], errors="coerce")
+        overlap = np.zeros(int(same_chrom.sum()), dtype=bool)
+        for region_start, region_end in intervals:
+            overlap |= (start0.to_numpy() < int(region_end)) & (
+                end.to_numpy() > int(region_start)
+            )
+        result.loc[same_chrom] = overlap
+    return result
+
+
+def catalog_defect_message(prefix: str, issues: pd.DataFrame) -> str:
+    """Return a self-contained catalog failure message naming the first defects.
+
+    ``prefix`` states what failed. The message adds the defect count, the
+    first ``_SHOWN_CATALOG_DEFECTS`` rows of ``issues`` in table order (line,
+    field, reason, details and observed value), each repair once after the
+    consecutive defects that share it, the number not shown, and the
+    troubleshooting anchor.
+    """
+    shown = issues.head(_SHOWN_CATALOG_DEFECTS)
+    repairs = [_issue_text(repair).rstrip(".") for repair in shown["repair"]]
+    parts = []
+    for position, (_, row) in enumerate(shown.iterrows()):
+        part = _describe_catalog_issue(row)
+        if position + 1 == len(repairs) or repairs[position + 1] != repairs[position]:
+            part += f". Repair: {repairs[position]}"
+        parts.append(part)
+    message = f"{prefix}: found {len(issues)} defect(s): " + "; ".join(parts)
+    omitted = len(issues) - len(shown)
+    if omitted:
+        message += f"; {omitted} more defect(s) not shown"
+    return f"{message}. Other causes & fixes: {_CATALOG_TROUBLESHOOTING}"
+
+
+def _describe_catalog_issue(row: pd.Series) -> str:
+    line = pd.to_numeric(pd.Series([row["catalog_line"]]), errors="coerce").iloc[0]
+    text = (f"line {int(line)}, " if pd.notna(line) else "") + f"{row['field']}: {row['reason']}"
+    if _issue_text(row["details"]):
+        text += f" ({_issue_text(row['details'])})"
+    if _issue_text(row["observed_value"]):
+        text += f", value {_issue_text(row['observed_value'])!r}"
+    return text
+
+
+def _issue_text(value: Any) -> str:
+    return "" if pd.isna(value) else str(value)
+
+
+def _single_catalog_issue(
+    source: str,
+    *,
+    reason: str,
+    field: str,
+    observed_value: str,
+    repair: str,
+    catalog_line: int | None = None,
+    details: str = "",
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            _catalog_issue_dict(
+                source,
+                catalog_line=catalog_line,
+                field=field,
+                reason=reason,
+                observed_value=observed_value,
+                details=details,
+                repair=repair,
+            ),
+            _catalog_issue_dict(
+                source,
+                field="validation",
+                reason="validation_incomplete",
+                observed_value=reason,
+                details="row and global canonicality checks could not run against this catalog",
+                repair="Repair the structural catalog problem, then rerun validation to reveal any remaining defects.",
+            ),
+        ],
+        columns=CATALOG_ISSUE_COLUMNS,
+    )
+
+
+def _catalog_issue_dict(
+    source: str,
+    *,
+    catalog_line: Any = pd.NA,
+    row: pd.Series | None = None,
+    field: str,
+    reason: str,
+    related_catalog_lines: str = "",
+    observed_value: str = "",
+    details: str = "",
+    repair: str,
+) -> dict[str, Any]:
+    row = pd.Series(dtype=object) if row is None else row
+    return {
+        "source": source,
+        "catalog_line": catalog_line,
+        "gene_id": row.get("gene_id", ""),
+        "gene_name": row.get("gene_name", ""),
+        "chrom": row.get("chrom", ""),
+        "start": row.get("start", ""),
+        "end": row.get("end", ""),
+        "genome_build": row.get("genome_build", ""),
+        "field": field,
+        "reason": reason,
+        "related_catalog_lines": related_catalog_lines,
+        "observed_value": observed_value,
+        "details": details,
+        "repair": repair,
+    }
+
+
+def _sort_catalog_issues(issues: pd.DataFrame) -> pd.DataFrame:
+    if issues.empty:
+        return pd.DataFrame(columns=CATALOG_ISSUE_COLUMNS)
+    ordered = issues.loc[:, CATALOG_ISSUE_COLUMNS].copy()
+    ordered["_line"] = pd.to_numeric(ordered["catalog_line"], errors="coerce").fillna(-1)
+    return ordered.sort_values(["_line", "field", "reason"], kind="stable").drop(columns="_line").reset_index(drop=True)

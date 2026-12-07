@@ -1,4 +1,4 @@
-"""Workflow configuration dataclasses for the refactored package.
+"""Workflow configuration dataclasses for LDSC3.
 
 Core functionality:
     Define validated, frozen configuration objects for the public workflows.
@@ -21,47 +21,53 @@ Design Notes
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 import logging
-from numbers import Integral
+import math
+from numbers import Integral, Real
 from os import PathLike
 from typing import Literal
 import warnings
 
-from ._kernel.snp_identity import identity_mode_family, normalize_snp_identifier_mode
-from .column_inference import normalize_genome_build
+import numpy as np
+
+from ._core.snp_identity import DEFAULT_SNP_IDENTIFIER, identity_mode_family, normalize_snp_identifier_mode
+from ._core.columns import normalize_genome_build
 from .errors import LDSCConfigError
-from .path_resolution import normalize_optional_path_token, normalize_path_token, normalize_path_tokens
+from ._runtime.parallelism import validate_workers
+from ._runtime.workflow_logging import normalize_log_level
+from ._runtime.paths import (
+    normalize_optional_path_token, normalize_path_token, normalize_path_tokens, split_cli_path_tokens,
+)
 
 LOGGER = logging.getLogger("LDSC.config")
 _GENOME_BUILD_UNSET = object()
+# SNPs per PLINK genotype batch in ldscore, build-gene-ldscore-index, and
+# build-r2-matrix. LD windows are exact for any value, so it sets speed and
+# memory only; see docs/dev/design/memory-and-cpu.md for the benchmark.
+DEFAULT_SNP_BATCH_SIZE = 512
+# MungeConfig.column_hints keys that name a raw column, and the field each
+# selects; signed_sumstats and info_list are the two other accepted keys.
+COLUMN_HINT_TARGETS = {
+    'snp': 'SNP', 'chr': 'CHR', 'pos': 'POS',
+    'N': 'N', 'N_col': 'N', 'N_cas': 'N_CAS', 'N_cas_col': 'N_CAS',
+    'N_con': 'N_CON', 'N_con_col': 'N_CON', 'a1': 'A1', 'a2': 'A2',
+    'p': 'P', 'frq': 'FRQ', 'info': 'INFO', 'nstudy': 'NSTUDY',
+}
+_COLUMN_HINT_KEYS = (*COLUMN_HINT_TARGETS, 'signed_sumstats', 'info_list')
 
 
 SNPIdentifierMode = Literal["rsid", "rsid_allele_aware", "chr_pos", "chr_pos_allele_aware"]
-GenomeBuild = Literal["hg19", "hg38", "auto"]
 GenomeBuildInput = Literal["auto", "hg19", "hg37", "hg38", "GRCh37", "GRCh38"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
-LOG_LEVEL_CHOICES: tuple[LogLevel, ...] = ("DEBUG", "INFO", "WARNING", "ERROR")
-RefPanelBackend = Literal["auto", "plink", "parquet_r2"]
-CompressionMode = Literal["auto", "gzip", "bz2", "none"]
+RefPanelBackend = Literal["plink", "r2_matrix"]
 
 
 class ConfigMismatchError(LDSCConfigError, ValueError):
     """Raised when two result objects carry incompatible config snapshots."""
 
 
-def _normalize_optional_path(path: str | PathLike[str] | None) -> str | None:
-    """Return ``path`` as a string or ``None``.
-
-    This helper keeps the public config dataclasses tolerant of both ``Path``
-    and ``str`` inputs while preserving ``None`` for omitted optional fields.
-    """
-    return normalize_optional_path_token(path)
-
-
-def _normalize_required_path(path: str | PathLike[str]) -> str:
+def normalize_required_path(path: str | PathLike[str]) -> str:
     """Return a required path-like value as a plain string."""
     if path is None or not str(path).strip():
         raise LDSCConfigError(
@@ -72,12 +78,41 @@ def _normalize_required_path(path: str | PathLike[str]) -> str:
     return normalize_path_token(path)
 
 
-def _normalize_path_tuple(values) -> tuple[str, ...]:
-    """Convert one or many path-like objects to a string tuple of tokens."""
-    return normalize_path_tokens(values)
+def _normalize_paths(config, *, required=(), optional=(), groups=()) -> None:
+    """Store a frozen config's path fields as normalized tokens, in the order given.
+
+    ``required`` fields go through :func:`normalize_required_path`, which
+    rejects a missing value; ``optional`` fields keep ``None``; ``groups``
+    hold one or many tokens and become tuples.
+    """
+    for name in required:
+        object.__setattr__(config, name, normalize_required_path(getattr(config, name)))
+    for name in optional:
+        object.__setattr__(config, name, normalize_optional_path_token(getattr(config, name)))
+    for name in groups:
+        object.__setattr__(config, name, normalize_path_tokens(getattr(config, name)))
 
 
-def _normalize_trait_name(value: str | None) -> str | None:
+def _config_genome_build(
+    config_name: str,
+    field_name: str,
+    value,
+    *,
+    likely: str = "the genome build name",
+    choices: str = "'auto', 'hg19', 'hg38', 'GRCh37', or 'GRCh38'",
+) -> str | None:
+    """Return ``normalize_genome_build(value)``, naming the config field when the label is invalid."""
+    try:
+        return normalize_genome_build(value)
+    except LDSCConfigError as exc:
+        raise LDSCConfigError(
+            f"Could not construct {config_name}: {field_name}={value!r} is invalid. "
+            f"Most likely {likely} is misspelled or unsupported. "
+            f"Use {choices}."
+        ) from exc
+
+
+def normalize_trait_name(value: str | None) -> str | None:
     """Return a stripped trait label, rejecting blank user-provided labels."""
     if value is None:
         return None
@@ -89,19 +124,6 @@ def _normalize_trait_name(value: str | None) -> str | None:
             "Use a non-empty trait name or omit trait_name to derive it from the input."
         )
     return normalized
-
-
-def _normalize_log_level(level: str) -> LogLevel:
-    """Normalize a logging level string to the supported uppercase literal."""
-    normalized = level.upper()
-    allowed = set(LOG_LEVEL_CHOICES)
-    if normalized not in allowed:
-        raise LDSCConfigError(
-            f"Could not construct GlobalConfig: log_level={level!r} is invalid. "
-            "Most likely the log level name is misspelled. "
-            f"Use one of {', '.join(LOG_LEVEL_CHOICES)}."
-        )
-    return normalized  # type: ignore[return-value]
 
 
 def _invalid_choice_message(config_name: str, field_name: str, value, choices: str) -> str:
@@ -131,68 +153,118 @@ def _range_message(config_name: str, field_name: str, value, allowed_range: str)
     )
 
 
-def _mutually_exclusive_message(config_name: str, left: str, right: str) -> str:
-    """Return a self-contained message for mutually exclusive config options."""
-    return (
-        f"Could not construct {config_name}: {left} and {right} are mutually exclusive. "
-        "Most likely both a custom file and packaged shortcut were selected for the same input. "
-        f"Set only one of {left} or {right}."
-    )
+@dataclass(frozen=True)
+class LDWindow:
+    """One LD window: its unit and its width on either side of each SNP.
+
+    ``unit`` is ``"snps"``, ``"kb"`` or ``"cm"``. ``value`` is an ``int`` for a
+    SNP count and a ``float`` for kilobases and centiMorgans, so one window has
+    one spelling in R2 matrix footers, gene-index identities and LD-score
+    metadata. Configurations build it from their ``ld_wind_*`` fields.
+    """
+
+    unit: str
+    value: int | float
+
+    @property
+    def flag(self) -> str:
+        """Return the command-line option that sets this window, such as ``--ld-wind-kb``."""
+        return f"--ld-wind-{self.unit}"
+
+    def __str__(self) -> str:
+        return f"{self.flag} {self.value}"
+
+    def record(self) -> dict:
+        """Return ``{"unit": ..., "value": ...}`` for metadata and identities."""
+        return {"unit": self.unit, "value": self.value}
 
 
-def _one_ld_window_message(config_name: str) -> str:
-    """Return a self-contained message for LD-window selector validation."""
-    return (
-        f"Could not construct {config_name}: exactly one LD-window option must be set. "
-        "Most likely no window was supplied or multiple window units were combined. "
-        "Set exactly one of ld_wind_snps, ld_wind_kb, or ld_wind_cm."
-    )
+def _ld_window(ld_wind_snps, ld_wind_kb, ld_wind_cm) -> LDWindow:
+    """Return the one LD window set among the three ``ld_wind_*`` fields.
+
+    Every configuration that takes an LD window applies this rule: exactly one
+    field is set, its value is a finite number greater than 0 and not a
+    boolean, and a SNP count is an integer. Raises ``LDSCConfigError``
+    otherwise; the message names the command-line option and the field.
+    """
+    values = {"snps": ld_wind_snps, "kb": ld_wind_kb, "cm": ld_wind_cm}
+    chosen = [unit for unit, value in values.items() if value is not None]
+    if len(chosen) != 1:
+        flags = [f"--ld-wind-{unit}" for unit in chosen]
+        found = ("none was set" if not flags else f"{flags[0]} and {flags[1]} were both set" if len(flags) == 2
+                 else f"{flags[0]}, {flags[1]} and {flags[2]} were all set")
+        raise LDSCConfigError(
+            "Cannot configure the LD window: set exactly one of --ld-wind-snps, --ld-wind-kb or --ld-wind-cm "
+            f"(ld_wind_snps, ld_wind_kb or ld_wind_cm in Python); {found}."
+        )
+    unit = chosen[0]
+    value = values[unit]
+    number_type = Integral if unit == "snps" else Real
+    if isinstance(value, bool) or not isinstance(value, number_type) or not math.isfinite(value) or value <= 0:
+        raise LDSCConfigError(
+            f"Cannot configure the LD window: --ld-wind-{unit} (ld_wind_{unit} in Python) is {value!r}. "
+            "Use a finite number greater than 0; --ld-wind-snps takes a whole number of SNPs."
+        )
+    return LDWindow(unit, int(value) if unit == "snps" else float(value))
+
+
+def _store_ld_window(config) -> None:
+    """Validate a frozen config's LD window and store its value as ``int`` or ``float``."""
+    window = _ld_window(config.ld_wind_snps, config.ld_wind_kb, config.ld_wind_cm)
+    object.__setattr__(config, f"ld_wind_{window.unit}", window.value)
+
+
+class _LDWindowFields:
+    """The ``ld_window`` property of a configuration with ``ld_wind_*`` fields."""
+
+    @property
+    def ld_window(self) -> LDWindow:
+        """Return the LD window this configuration sets."""
+        return _ld_window(self.ld_wind_snps, self.ld_wind_kb, self.ld_wind_cm)
 
 
 @dataclass(frozen=True, init=False)
 class GlobalConfig:
-    """Shared configuration used across the refactored workflows.
+    """Shared configuration used across LDSC3 workflows.
 
     Parameters
     ----------
     snp_identifier : {"rsid", "rsid_allele_aware", "chr_pos", "chr_pos_allele_aware"}, optional
         Global SNP identifier mode. Default is ``"chr_pos_allele_aware"``.
-        Mode names are exact. ``"rsid"`` and ``"chr_pos"`` are allele-blind
-        base modes; allele columns are passive for identity. The allele-aware
+        Mode names are exact. ``"rsid"`` and ``"chr_pos"`` are base modes;
+        allele columns are passive for identity. The allele-aware
         variants require usable ``A1/A2`` on package-written identity artifacts
         and add a normalized allele set to the merge key.
     genome_build : {"auto", "hg19", "hg37", "GRCh37", "hg38", "GRCh38"} or None, optional
         Genome-build context for ``chr_pos`` workflows that require
-        coordinate-build interpretation. Default is ``"auto"``. Ignored for
-        ``"rsid"``.
+        coordinate-build interpretation. Default is ``"auto"``: workflows
+        compare declared or bounded inferred evidence across relevant inputs.
+        A concrete build must agree with input declarations and supplies the
+        build for unlabeled inputs without inference or liftover.
+        Ignored for ``"rsid"`` identity; interval projection has its own build.
     log_level : {"DEBUG", "INFO", "WARNING", "ERROR"}, optional
         Requested logging verbosity for workflow modules. Default is ``"INFO"``.
-    fail_on_missing_metadata : bool, optional
-        If ``True``, treat missing optional metadata as a hard error rather than
-        tolerating partial metadata tables. Default is ``False``.
 
     Notes
     -----
     ``GlobalConfig`` intentionally carries only shared runtime assumptions.
-    Per-run SNP-universe controls such as ``ref_panel_snps_file`` and
-    ``regression_snps_file`` now live on workflow-specific configs.
+    Per-run SNP restriction controls such as ``ref_panel_snps_file`` and
+    ``regr_snps_file`` now live on workflow-specific configs.
     """
-    snp_identifier: SNPIdentifierMode = "chr_pos_allele_aware"
+    snp_identifier: SNPIdentifierMode = DEFAULT_SNP_IDENTIFIER
     genome_build: GenomeBuildInput | None = "auto"
     log_level: LogLevel = "INFO"
-    fail_on_missing_metadata: bool = False
 
     def __init__(
         self,
-        snp_identifier: SNPIdentifierMode = "chr_pos_allele_aware",
+        snp_identifier: SNPIdentifierMode = DEFAULT_SNP_IDENTIFIER,
         genome_build: GenomeBuildInput | None | object = _GENOME_BUILD_UNSET,
         log_level: LogLevel = "INFO",
-        fail_on_missing_metadata: bool = False,
     ) -> None:
         """Initialize global workflow assumptions with mode-aware defaults."""
         try:
             snp_identifier = normalize_snp_identifier_mode(snp_identifier)  # type: ignore[assignment]
-        except ValueError as exc:
+        except LDSCConfigError as exc:
             raise LDSCConfigError(
                 f"Could not construct GlobalConfig: snp_identifier={snp_identifier!r} is invalid. "
                 "Most likely the identifier mode is misspelled. "
@@ -203,24 +275,14 @@ class GlobalConfig:
         object.__setattr__(self, "snp_identifier", snp_identifier)
         object.__setattr__(self, "genome_build", genome_build)
         object.__setattr__(self, "log_level", log_level)
-        object.__setattr__(self, "fail_on_missing_metadata", fail_on_missing_metadata)
         self.__post_init__()
 
     def __post_init__(self) -> None:
         """Normalize shared path-like fields and validate common enum values."""
-        mode = normalize_snp_identifier_mode(self.snp_identifier)
+        mode = self.snp_identifier
         family = identity_mode_family(mode)
-        object.__setattr__(self, "snp_identifier", mode)
-        try:
-            genome_build = normalize_genome_build(self.genome_build)
-        except ValueError as exc:
-            raise LDSCConfigError(
-                f"Could not construct GlobalConfig: genome_build={self.genome_build!r} is invalid. "
-                "Most likely the genome build name is misspelled or unsupported. "
-                "Use 'auto', 'hg19', 'hg38', 'GRCh37', or 'GRCh38'."
-            ) from exc
-        object.__setattr__(self, "genome_build", genome_build)
-        object.__setattr__(self, "log_level", _normalize_log_level(self.log_level))
+        object.__setattr__(self, "genome_build", _config_genome_build("GlobalConfig", "genome_build", self.genome_build))
+        object.__setattr__(self, "log_level", normalize_log_level(self.log_level, context="Could not construct GlobalConfig"))
         if family == "chr_pos" and self.genome_build is None:
             raise LDSCConfigError(
                 "Could not construct GlobalConfig: genome_build is required for chr_pos-family "
@@ -230,7 +292,7 @@ class GlobalConfig:
         if family == "rsid" and self.genome_build == "auto":
             raise LDSCConfigError(
                 f"Could not construct GlobalConfig: genome_build='auto' is not valid for rsid-family "
-                f"snp_identifier={mode!r}. Most likely an auto-build coordinate setting was reused with rsID mode. "
+                f"snp_identifier={mode!r}. Most likely an auto-build coordinate setting was reused with an rsID-family mode. "
                 "Omit genome_build or pass genome_build=None for rsID-family workflows."
             )
         if family == "rsid" and self.genome_build is not None:
@@ -243,10 +305,6 @@ class GlobalConfig:
 
 
 _GLOBAL_CONFIG: GlobalConfig = GlobalConfig()
-_GLOBAL_CONFIG_BANNER_SUPPRESSION: ContextVar[int] = ContextVar(
-    "ldsc_global_config_banner_suppression",
-    default=0,
-)
 
 
 def get_global_config() -> GlobalConfig:
@@ -277,44 +335,32 @@ def validate_config_compatibility(
     b: GlobalConfig,
     context: str = "",
 ) -> None:
-    """Raise when ``a`` and ``b`` disagree on critical LDSC workflow settings."""
+    """Raise when ``a`` and ``b`` disagree on critical LDSC3 workflow settings."""
     prefix = f" when combining {context}" if context else ""
     if a.snp_identifier != b.snp_identifier:
         raise ConfigMismatchError(
-            f"Cannot combine LDSC results{prefix}: snp_identifier mismatch "
+            f"Cannot combine LDSC3 results{prefix}: snp_identifier mismatch "
             f"{a.snp_identifier!r} vs {b.snp_identifier!r}. Most likely the inputs were produced "
             "with different --snp-identifier modes. Re-run the upstream workflows with the same "
             "snp_identifier before combining them."
         )
     if a.genome_build != b.genome_build:
         raise ConfigMismatchError(
-            f"Cannot combine LDSC results{prefix}: genome_build mismatch "
+            f"Cannot combine LDSC3 results{prefix}: genome_build mismatch "
             f"{a.genome_build!r} vs {b.genome_build!r}. Most likely the inputs were produced "
             "under different coordinate-build assumptions. Re-run or reload the inputs with the "
             "same genome_build before combining them."
         )
 
 
-@contextmanager
-def suppress_global_config_banner():
-    """Temporarily suppress plain-text GlobalConfig banners within this context."""
-    token = _GLOBAL_CONFIG_BANNER_SUPPRESSION.set(_GLOBAL_CONFIG_BANNER_SUPPRESSION.get() + 1)
-    try:
-        yield
-    finally:
-        _GLOBAL_CONFIG_BANNER_SUPPRESSION.reset(token)
-
-
 def print_global_config_banner(entrypoint: str, global_config: GlobalConfig) -> None:
-    """Log the active GlobalConfig for one public workflow entrypoint."""
-    if _GLOBAL_CONFIG_BANNER_SUPPRESSION.get() > 0:
-        return
+    """Log the active GlobalConfig for one public workflow entrypoint; call it only at entry points."""
     LOGGER.info(f"{entrypoint} using {global_config!r}")
 
 
 @dataclass(frozen=True)
 class AnnotationBuildConfig:
-    """Configuration for SNP-level annotation assembly and BED projection.
+    """Source and projection configuration for chromosome-backed annotations.
 
     Parameters
     ----------
@@ -328,45 +374,56 @@ class AnnotationBuildConfig:
     query_annot_gene_list_sources : str, os.PathLike[str], or sequence of those, optional
         One-column gene lists that should be resolved and projected to SNP-level
         query annotations. Default is ``()``.
-    control_gene_list_source : str or os.PathLike[str], optional
-        Fixed gene control for gene-list workflows. ``"all-protein-coding"``
-        selects every eligible catalog gene and ``"none"`` disables it.
+    control_gene_list_file : str, os.PathLike[str], or None, optional
+        Optional fixed-control gene-list file for gene-list workflows. When
+        omitted, no ``gene_control`` annotation is added.
     gene_exclude_regions : {"none", "mhc"}, optional
         Named gene-region policy applied to unpadded gene intervals. Default is
         ``"none"``.
     padding_bp : int, optional
-        Number of base pairs to add to both sides of each BED interval before
-        SNP overlap projection. Starts are clipped at zero. Default is ``0``.
-    output_dir : str or os.PathLike[str] or None, optional
-        Output directory used by file-writing helpers. Default is ``None``.
-    compression : {"auto", "gzip", "bz2", "none"}, optional
-        Output compression preference for generated annotation files. Default is
-        ``"gzip"``.
-    overwrite : bool, optional
-        If ``True``, replace generated annotation outputs and remove stale
-        owned root-level ``query.*.annot.gz`` siblings after a successful
-        projection. If ``False``, output collisions raise before writing
-        starts. Default is ``False``.
+        Number of base pairs to add to both sides of each BED or gene interval
+        before SNP overlap projection. Starts are clipped at zero. Default is
+        ``0``.
+    gene_coordinate_file : path-like, optional
+        Required gene coordinate catalog for gene-list queries.
+    gene_list_resolution_policy : {"strict", "resolved-only"}, optional
+        Identifier-resolution policy, default ``"strict"``: rejected identifiers
+        stop preparation after the batch audit. ``"resolved-only"`` permits
+        allowlisted rejected rows to be omitted with diagnostics; structural
+        input and chromosome-coverage validation still apply. The CLI selects
+        this policy with the value-free ``--allow-unresolved-genes`` flag;
+        omitting that flag keeps strict resolution. Python retains this
+        string-valued parameter.
+
+    Notes
+    -----
+    Preparation requires an explicit ``output_dir`` on ``AnnotationBuilder.run``.
+    Standalone ``run_annotate`` owns its output directory and overwrite policy;
+    canonical generated query files always use gzip.
     """
     baseline_annot_sources: str | PathLike[str] | tuple[str | PathLike[str], ...] | list[str | PathLike[str]] = field(default_factory=tuple)
     query_annot_sources: str | PathLike[str] | tuple[str | PathLike[str], ...] | list[str | PathLike[str]] = field(default_factory=tuple)
     query_annot_bed_sources: str | PathLike[str] | tuple[str | PathLike[str], ...] | list[str | PathLike[str]] = field(default_factory=tuple)
     query_annot_gene_list_sources: str | PathLike[str] | tuple[str | PathLike[str], ...] | list[str | PathLike[str]] = field(default_factory=tuple)
-    control_gene_list_source: str | PathLike[str] = "all-protein-coding"
+    gene_coordinate_file: str | PathLike[str] | None = None
+    control_gene_list_file: str | PathLike[str] | None = None
+    gene_list_resolution_policy: str = "strict"
     gene_exclude_regions: str = "none"
     padding_bp: int = 0
-    output_dir: str | PathLike[str] | None = None
-    compression: CompressionMode = "gzip"
-    allow_missing_query: bool = True
-    overwrite: bool = False
 
     def __post_init__(self) -> None:
-        """Normalize annotation path tokens and validate compression mode."""
-        object.__setattr__(self, "baseline_annot_sources", _normalize_path_tuple(self.baseline_annot_sources))
-        object.__setattr__(self, "query_annot_sources", _normalize_path_tuple(self.query_annot_sources))
-        object.__setattr__(self, "query_annot_bed_sources", _normalize_path_tuple(self.query_annot_bed_sources))
-        object.__setattr__(self, "query_annot_gene_list_sources", _normalize_path_tuple(self.query_annot_gene_list_sources))
-        object.__setattr__(self, "control_gene_list_source", str(self.control_gene_list_source))
+        """Normalize annotation paths and validate query/projection settings."""
+        _normalize_paths(
+            self,
+            groups=("baseline_annot_sources", "query_annot_sources", "query_annot_bed_sources",
+                    "query_annot_gene_list_sources"),
+            optional=("gene_coordinate_file", "control_gene_list_file"),
+        )
+        if self.gene_list_resolution_policy not in {"strict", "resolved-only"}:
+            raise LDSCConfigError(
+                "Could not construct AnnotationBuildConfig: gene_list_resolution_policy must be "
+                "'strict' or 'resolved-only'."
+            )
         if self.gene_exclude_regions not in {"none", "mhc"}:
             raise LDSCConfigError(
                 "Could not construct AnnotationBuildConfig: gene_exclude_regions must be 'none' or 'mhc'."
@@ -381,36 +438,41 @@ class AnnotationBuildConfig:
                 "Could not construct AnnotationBuildConfig: prebuilt, BED, and gene-list query sources "
                 "are mutually exclusive. Supply exactly one query source type per run."
             )
-        object.__setattr__(self, "output_dir", _normalize_optional_path(self.output_dir))
+        if self.query_annot_gene_list_sources and self.gene_coordinate_file is None:
+            raise LDSCConfigError(
+                "Could not construct AnnotationBuildConfig: gene_coordinate_file is required when "
+                "query_annot_gene_list_sources are supplied. The gene coordinate catalog is the sole gene authority."
+            )
+        if not self.query_annot_gene_list_sources and (
+            self.gene_coordinate_file is not None
+            or self.control_gene_list_file is not None
+            or self.gene_exclude_regions != "none"
+            or self.gene_list_resolution_policy != "strict"
+        ):
+            raise LDSCConfigError(
+                "Could not construct AnnotationBuildConfig: coordinate, control-list, exclusion, and resolution "
+                "policy fields are valid only for gene-list query annotations."
+            )
         if isinstance(self.padding_bp, bool):
             raise LDSCConfigError(
                 f"Could not construct AnnotationBuildConfig: padding_bp={self.padding_bp!r} must be an integer. "
                 "Most likely a boolean padding value was supplied. Set padding_bp to 0 or a positive integer."
             )
-        if isinstance(self.padding_bp, Integral):
-            padding_bp = int(self.padding_bp)
-        elif isinstance(self.padding_bp, str):
-            stripped_padding = self.padding_bp.strip()
-            if not stripped_padding or stripped_padding in {"+", "-"} or not stripped_padding.lstrip("+-").isdigit():
-                raise LDSCConfigError(
-                    f"Could not construct AnnotationBuildConfig: padding_bp={self.padding_bp!r} must be an integer. "
-                    "Most likely a non-integer padding value was supplied. Set padding_bp to 0 or a positive integer."
-                )
-            padding_bp = int(stripped_padding)
-        else:
+        padding_bp = self.padding_bp
+        if isinstance(padding_bp, str):
+            stripped_padding = padding_bp.strip()
+            if stripped_padding and stripped_padding not in {"+", "-"} and stripped_padding.lstrip("+-").isdigit():
+                padding_bp = int(stripped_padding)
+        if not isinstance(padding_bp, Integral):
             raise LDSCConfigError(
                 f"Could not construct AnnotationBuildConfig: padding_bp={self.padding_bp!r} must be an integer. "
                 "Most likely a non-integer padding value was supplied. Set padding_bp to 0 or a positive integer."
             )
-        object.__setattr__(self, "padding_bp", padding_bp)
+        object.__setattr__(self, "padding_bp", int(padding_bp))
         if self.padding_bp < 0:
             raise LDSCConfigError(
                 f"Could not construct AnnotationBuildConfig: padding_bp={self.padding_bp!r} must be non-negative. "
                 "Most likely a negative padding value was supplied. Set padding_bp to 0 or a positive integer."
-            )
-        if self.compression not in {"auto", "gzip", "bz2", "none"}:
-            raise LDSCConfigError(
-                _invalid_choice_message("AnnotationBuildConfig", "compression", self.compression, "'auto', 'gzip', 'bz2', or 'none'")
             )
 
 
@@ -420,14 +482,16 @@ class RefPanelConfig:
 
     Parameters
     ----------
-    backend : {"auto", "plink", "parquet_r2"}, optional
-        Backend family used to supply LD reference information. Default is
-        ``"auto"``.
+    backend : {"plink", "r2_matrix"}
+        Reference-panel form: PLINK genotypes or an R2 matrix. Required; it
+        must match the adapter, ``PlinkRefPanel`` or ``R2MatrixRefPanel``, and
+        ``RefPanelLoader.load`` chooses the adapter from it.
     plink_prefix : str or os.PathLike[str] or None, optional
-        PLINK ``.bed/.bim/.fam`` prefix token. Default is ``None``.
-    r2_dir : str or os.PathLike[str] or None, optional
-        Directory containing package-built parquet R2 files named
-        ``chr{chrom}_r2.parquet`` and optional metadata sidecars named
+        Exact PLINK ``.bed/.bim/.fam`` prefix, plain chromosome-suite stem,
+        glob, or explicit ``@`` suite token. Default is ``None``.
+    r2_matrix_dir : str or os.PathLike[str] or None, optional
+        R2 matrix directory containing package-built Parquet files named
+        ``chr{chrom}_r2.parquet`` and mandatory metadata sidecars named
         ``chr{chrom}_meta.tsv.gz``. Default is ``None``.
     maf_min : float or None, optional
         Optional retained-reference-panel MAF threshold applied before LD-score
@@ -435,245 +499,351 @@ class RefPanelConfig:
         ``LDScoreConfig``. Default is ``None``.
     keep_indivs_file : str or os.PathLike[str] or None, optional
         Optional path to a one-column IID keep file applied in PLINK mode before
-        genotype-derived MAF is computed. Default is ``None``.
+        genotype-derived MAF is computed. A repeated IID counts once, IIDs
+        match by their exact text, and an IID on more than one ``.fam`` row is
+        rejected. Default is ``None``.
+    ref_panel_snps_file : str or os.PathLike[str] or None, optional
+        Optional SNP list restricting the reference-panel SNPs, read under the
+        run's SNP identifier mode. Default is ``None``.
+    genetic_map_hg19_sources, genetic_map_hg38_sources : str or os.PathLike[str] or None, optional
+        Comma-separated exact paths of the genetic map for each build. The
+        PLINK adapter interpolates ``CM`` from the map of the run's build for
+        ``--ld-wind-cm`` only. Default is ``None``.
+
+    Raises
+    ------
+    LDSCConfigError
+        ``backend`` is unknown, ``maf_min`` is outside [0, 0.5], the backend's
+        source path (``plink_prefix`` or ``r2_matrix_dir``) is missing, or a
+        field of the other backend is set: ``r2_matrix_dir`` with
+        ``backend="plink"``, or ``plink_prefix``, ``keep_indivs_file`` or a
+        genetic map with ``backend="r2_matrix"``. One error lists every such
+        field.
     """
-    backend: RefPanelBackend = "auto"
+    backend: RefPanelBackend
     plink_prefix: str | PathLike[str] | None = None
-    r2_dir: str | PathLike[str] | None = None
-    chromosomes: tuple[str, ...] | list[str] | None = None
+    r2_matrix_dir: str | PathLike[str] | None = None
     maf_min: float | None = None
     keep_indivs_file: str | PathLike[str] | None = None
-    sample_size: int | None = None
     ref_panel_snps_file: str | PathLike[str] | None = None
     genetic_map_hg19_sources: str | PathLike[str] | None = None
     genetic_map_hg38_sources: str | PathLike[str] | None = None
 
     def __post_init__(self) -> None:
-        """Normalize backend path tokens and validate parquet-R2 settings."""
-        if self.backend not in {"auto", "plink", "parquet_r2"}:
-            raise LDSCConfigError(_invalid_choice_message("RefPanelConfig", "backend", self.backend, "'auto', 'plink', or 'parquet_r2'"))
-        if self.sample_size is not None and self.sample_size <= 0:
-            raise LDSCConfigError(_positive_number_message("RefPanelConfig", "sample_size", self.sample_size))
+        """Normalize path tokens and check that every set field applies to ``backend``."""
+        if self.backend not in {"plink", "r2_matrix"}:
+            raise LDSCConfigError(_invalid_choice_message("RefPanelConfig", "backend", self.backend, "'plink' or 'r2_matrix'"))
         if self.maf_min is not None and not 0 <= self.maf_min <= 0.5:
             raise LDSCConfigError(_range_message("RefPanelConfig", "maf_min", self.maf_min, "[0, 0.5]"))
-        object.__setattr__(self, "plink_prefix", _normalize_optional_path(self.plink_prefix))
-        object.__setattr__(self, "r2_dir", _normalize_optional_path(self.r2_dir))
-        object.__setattr__(self, "keep_indivs_file", _normalize_optional_path(self.keep_indivs_file))
-        object.__setattr__(self, "ref_panel_snps_file", _normalize_optional_path(self.ref_panel_snps_file))
-        object.__setattr__(self, "genetic_map_hg19_sources", _normalize_optional_path(self.genetic_map_hg19_sources))
-        object.__setattr__(self, "genetic_map_hg38_sources", _normalize_optional_path(self.genetic_map_hg38_sources))
-        if self.chromosomes is not None:
-            from .chromosome_inference import normalize_chromosome
+        _normalize_paths(self, optional=("plink_prefix", "r2_matrix_dir", "keep_indivs_file", "ref_panel_snps_file",
+                                         "genetic_map_hg19_sources", "genetic_map_hg38_sources"))
+        source, source_repair, other_fields, remedy = _REF_PANEL_BACKEND_FIELDS[self.backend]
+        problems = []
+        if getattr(self, source) is None:
+            problems.append(f"{source} (`{_cli_option(source)}`) is required. {source_repair}")
+        for name, reason in other_fields.items():
+            if getattr(self, name) is not None:
+                problems.append(f"{name} (`{_cli_option(name)}`) applies only to {reason}.")
+        if len(problems) > (getattr(self, source) is None):
+            problems.append(remedy)
+        if problems:
+            raise LDSCConfigError(f"Could not construct RefPanelConfig(backend={self.backend!r}): " + " ".join(problems))
 
-            object.__setattr__(self, "chromosomes", tuple(normalize_chromosome(chrom) for chrom in self.chromosomes))
+
+def _cli_option(field_name: str) -> str:
+    """Return the command-line option that sets a configuration field."""
+    return "--" + field_name.replace("_", "-")
+
+
+# For each backend: its required source field and repair, the fields of the
+# other backend with why they do not apply, and the remedy for setting them.
+_REF_PANEL_BACKEND_FIELDS = {
+    "plink": (
+        "plink_prefix", "Pass the PLINK .bed/.bim/.fam prefix.",
+        {"r2_matrix_dir": "an R2 matrix, because a PLINK run reads no R2 matrix"},
+        "Remove r2_matrix_dir, or use backend='r2_matrix'.",
+    ),
+    "r2_matrix": (
+        "r2_matrix_dir", "Pass the directory that `ldsc build-r2-matrix` wrote.",
+        {
+            "plink_prefix": "a PLINK reference panel, because an R2 matrix run reads no PLINK files",
+            "keep_indivs_file": "a PLINK reference panel, because individuals can be filtered only before "
+                                "PLINK genotype LD calculation",
+            "genetic_map_hg19_sources": "a PLINK reference panel, because the R2 matrix sidecars already hold "
+                                        "the CM of every SNP",
+            "genetic_map_hg38_sources": "a PLINK reference panel, because the R2 matrix sidecars already hold "
+                                        "the CM of every SNP",
+        },
+        "Remove the PLINK-only options, or use backend='plink' with plink_prefix (`--plink-prefix`).",
+    ),
+}
 
 
 @dataclass(frozen=True)
-class LDScoreConfig:
+class LDScoreConfig(_LDWindowFields):
     """Configuration for chromosome-wise LD-score calculation.
 
-    Exactly one LD-window field must be provided. The remaining fields control
-    regression row selection and count-artifact emission.
+    Exactly one LD-window field must be set, to a finite number greater than
+    0; ``ld_wind_snps`` takes an integer. The value is stored as ``int`` for
+    SNPs and ``float`` otherwise, and ``ld_window`` returns it as an
+    ``LDWindow``. With an R2 matrix the
+    window must use the R2 matrix's build-window unit and be no wider than it, and
+    ``ld_wind_snps`` counts R2 matrix sidecar rows rather than retained SNPs. The
+    remaining fields control regression-SNP selection, annotation counts, and
+    execution batch sizes.
 
     Parameters
     ----------
     ld_wind_snps : int or None, optional
-        Window size measured in SNP count. Default is ``None``.
+        LD window measured in SNP count. Default is ``None``.
     ld_wind_kb : float or None, optional
-        Window size measured in kilobases. Default is ``None``.
+        LD window measured in kilobases. Default is ``None``.
     ld_wind_cm : float or None, optional
-        Window size measured in centiMorgans. Default is ``None``.
-    regression_snps_file : str or os.PathLike[str] or None, optional
+        LD window measured in centiMorgans. Default is ``None``.
+    regr_snps_file : str or os.PathLike[str] or None, optional
         Optional path to the SNP list defining the regression SNP set used for
         the persisted ``ldscore.baseline.parquet`` row set and, when query
-        annotations are present, the aligned ``ldscore.query.parquet`` row set.
-        Default is ``None``.
+        annotations are present, the aligned query-file row set. The public
+        ``run_ldscore`` workflow loads this restriction, defaulting to packaged
+        HapMap3 when ``None``. Prepared-input calculator callers pass resolved
+        restrictions through ``regression_snps`` instead.
     snp_batch_size : int, optional
-        Number of SNPs processed per LD-score sliding batch. Default is
-        ``128``.
+        Number of SNPs per PLINK genotype batch. LD windows are exact for any
+        value, so it changes speed and memory, not LD scores; R2 matrix
+        input ignores it. Default is ``512``.
+    query_batch_size : int, optional
+        Positive maximum number of focal query columns prepared, computed,
+        and written as one execution batch; default ``100``. Multiple batches
+        require an output directory and produce numbered query Parquet files.
+        Direct calculation repeats reference work across batches. This does
+        not change the scientific model or the total set of query columns.
     common_maf_min : float, optional
         Inclusive MAF threshold used only for common-SNP count vectors
         (``MAF >= common_maf_min``; deviates from legacy LDSC's strict
         ``0.05 < FRQ < 0.95``). It does not change retained reference SNPs,
-        LD-score rows, LD scores, or persisted regression-universe LD scores.
+        LD-score rows, LD scores, or persisted regression-SNP LD scores.
         Default is ``0.05``.
     whole_chromosome_ok : bool, optional
         Override the guard that rejects windows effectively spanning an entire
         chromosome. Default is ``False``.
-    threads : int, optional
-        Number of worker processes for cross-chromosome parallelism on one
-        machine, using the scikit-learn/joblib ``n_jobs`` convention: ``1``
-        (default) runs sequentially in-process; ``-1`` uses all available cores;
-        ``-2`` uses all but one; any other negative ``-k`` uses
-        ``n_cpus + 1 - k``. Core counts respect CPU affinity (SLURM/cgroup
-        allocations), not the raw machine size. The effective count is capped at
-        the chromosome count, and ``0`` is rejected. Output is identical
-        regardless of this value.
+    export_ref_metadata : bool, optional
+        Write retained PLINK reference metadata, including effective CM and
+        the minor allele as ``A1``, under ``ref_metadata/`` in the output
+        directory. Default is ``False``. Requires an output configuration and
+        is not a zero-write option. Rejected for an R2 matrix, whose metadata
+        sidecars already hold this metadata.
+    workers : int, optional
+        Maximum number of concurrent workers, default 1, including on HPC.
+        A negative value -k uses max(1, joblib.cpu_count() + 1 - k). The
+        CPU budget, worker validation and the one BLAS thread per worker are
+        described in
+        https://wenbinwu2001.github.io/ldsc_py3/reference/parallel-execution.html.
     """
     ld_wind_snps: int | None = None
     ld_wind_kb: float | None = None
     ld_wind_cm: float | None = None
-    regression_snps_file: str | PathLike[str] | None = None
-    snp_batch_size: int = 128
+    regr_snps_file: str | PathLike[str] | None = None
+    snp_batch_size: int = DEFAULT_SNP_BATCH_SIZE
+    query_batch_size: int = 100
     common_maf_min: float = 0.05
     whole_chromosome_ok: bool = False
     export_ref_metadata: bool = False
-    threads: int = 1
+    workers: int = 1
 
     def __post_init__(self) -> None:
         """Validate LD-window settings and normalize optional SNP-list paths."""
-        windows = [self.ld_wind_snps, self.ld_wind_kb, self.ld_wind_cm]
-        if sum(value is not None for value in windows) != 1:
-            raise LDSCConfigError(_one_ld_window_message("LDScoreConfig"))
-        if self.ld_wind_snps is not None and self.ld_wind_snps <= 0:
-            raise LDSCConfigError(_positive_number_message("LDScoreConfig", "ld_wind_snps", self.ld_wind_snps))
-        if self.ld_wind_kb is not None and self.ld_wind_kb <= 0:
-            raise LDSCConfigError(_positive_number_message("LDScoreConfig", "ld_wind_kb", self.ld_wind_kb))
-        if self.ld_wind_cm is not None and self.ld_wind_cm <= 0:
-            raise LDSCConfigError(_positive_number_message("LDScoreConfig", "ld_wind_cm", self.ld_wind_cm))
+        _store_ld_window(self)
         if not 0 <= self.common_maf_min <= 0.5:
             raise LDSCConfigError(_range_message("LDScoreConfig", "common_maf_min", self.common_maf_min, "[0, 0.5]"))
+        if isinstance(self.query_batch_size, bool) or not isinstance(self.query_batch_size, int) or self.query_batch_size < 1:
+            raise LDSCConfigError(
+                f"Cannot configure LD-score query batches: query_batch_size={self.query_batch_size!r} must be a positive integer. "
+                "Set --query-batch-size (query_batch_size in Python) to 1 or a larger integer."
+            )
         if self.snp_batch_size <= 0:
             raise LDSCConfigError(_positive_number_message("LDScoreConfig", "snp_batch_size", self.snp_batch_size))
-        if self.threads == 0:
-            raise LDSCConfigError(
-                "LDScoreConfig received threads=0, which is ambiguous. Most likely the "
-                "thread count was left unset to a sentinel. Use 1 for sequential, a "
-                "positive count for that many workers, -1 for all cores, or -2 for all "
-                "but one."
-            )
-        object.__setattr__(self, "regression_snps_file", _normalize_optional_path(self.regression_snps_file))
+        validate_workers(self.workers, error_type=LDSCConfigError)
+        _normalize_paths(self, optional=("regr_snps_file",))
 
 
 @dataclass(frozen=True)
-class GeneLDScoreIndexBuildConfig:
-    """Scientific and resource settings for the v1 gene-index builder.
+class GeneLDScoreIndexBuildConfig(_LDWindowFields):
+    """Scientific and resource settings for exact gene-index construction.
 
     Parameters
     ----------
-    baseline_annot_sources : tuple of str
-        Ordered baseline annotation paths or chromosome-suite tokens. Their
-        effective rsID or CHR/POS keys are inner-joined to the selected PLINK BIM before
-        genotype QC; PLINK metadata is authoritative for matched rows.
+    baseline_annot_sources : str, path or sequence of them
+        Ordered baseline annotation path tokens, stored as a tuple. As on the
+        command line, the given text is split at commas, each token's
+        ``~`` and environment variables are expanded once, and blank tokens
+        are dropped; at least one token must remain. Their
+        effective keys are inner-joined to the selected PLINK BIM before
+        genotype QC. Shared-key coordinate or usable-allele contradictions
+        fail; PLINK supplies metadata for consistent matches. Allele-aware
+        modes permit annotations to omit both allele columns, but not one.
     plink_prefix : str
-        PLINK BED/BIM/FAM prefix; ``@`` may stand for chromosome number.
+        Exact PLINK BED/BIM/FAM prefix or plain chromosome-suite stem; globs
+        and ``@`` chromosome suites are also accepted.
     output_dir : str
         Publication destination for one complete immutable gene LD-score index.
-        While running, mutable logs/history and locking use hidden sibling
-        ``.<output-name>.build-state``; the closed successful log moves into
-        ``<output_dir>/diagnostics``. A missing or empty destination is not
-        mutated before successful publication.
-    chromosomes : tuple of str, optional
-        Canonical autosome coverage. Default is chromosomes 1 through 22.
-    genome_build : {"hg19"}
+        While running, the lock, live log, per-chromosome logs, issue tables
+        and staged index use the hidden ``<output_dir>/.build/`` directory;
+        after success the closed log moves into ``<output_dir>/diagnostics``,
+        the chromosome logs into ``<output_dir>/diagnostics/chromosome-logs``,
+        and ``.build/`` is removed.
+        A missing destination is created when the build starts and holds only
+        ``.build/`` until a build succeeds.
+    genome_build : {"hg19", "hg38"}
         Explicit gene-projection and coordinate build. Required with no
-        default; the builder supports only hg19 and performs no inference.
-    snp_identifier : {"rsid", "chr_pos"}
-        Required base variant-identity mode. No default or automatic inference
-        is applied, and allele-aware modes are outside this builder contract.
+        default; equivalent build names are normalized. All 22 autosomes are
+        required, and index construction performs no inference or liftover.
+        Applicable input declarations must agree with this build.
+    snp_identifier : {"rsid", "chr_pos", "rsid_allele_aware", "chr_pos_allele_aware"}
+        Required SNP identifier mode, using the shared LD-score matching rules.
     padding_bp : int, optional
         Base pairs added to each side of included transcribed gene intervals.
-        Default is 100,000.
+        Default is 0.
     gene_exclude_regions : {"none", "mhc"}, optional
         Gene-region exclusion applied to unpadded intervals before padding.
         Default is ``"mhc"``.
-    ld_wind_cm : float, optional
-        Positive LD window in centiMorgans. The supported default is 1.0.
+    ld_wind_cm, ld_wind_kb, ld_wind_snps : float, float, int, or None, optional
+        Exactly one LD window must be supplied, as a finite number greater
+        than 0: centiMorgans, kilobases, or an integer count of retained SNPs.
+        Stored as ``float``, ``float`` and ``int``, the types the index
+        identity records. No default or whole-chromosome override.
     maf_min : float, optional
         Inclusive retained-reference MAF threshold. Default is no explicit
         filter.
     common_maf_min : float, optional
         Inclusive MAF threshold for common-SNP count statistics. Default 0.05.
     keep_indivs_file : str, optional
-        One-IID-per-row PLINK individual restriction.
-    regression_snps_file : str, optional
+        One-IID-per-row PLINK individual restriction. A repeated IID counts
+        once, IIDs match by their exact text, and an IID on more than one
+        ``.fam`` row is rejected.
+    regr_snps_file : str, optional
         Identity-only output/regression SNP restriction. When omitted, the
         bundled HapMap3 restriction is used.
-    exclude_regions : {"none", "mhc", "centromeres", "mhc-and-centromeres"}, optional
+    regr_snps_exclude_regions : {"none", "mhc", "centromeres", "mhc-and-centromeres"}, optional
         Named regions subtracted after regression-SNP selection. Default is
         ``"mhc-and-centromeres"``.
     snp_batch_size : int, optional
-        Positive PLINK genotype work batch size. Default is 128.
+        Positive PLINK genotype work batch size; changes speed and memory, not
+        the index values. Default is ``512``.
     atom_batch_size : int, optional
         Positive offline internal atom-column batch size. Default is 64.
-    threads : int, optional
-        Chromosome worker count. Default is one; additional workers can
-        multiply chromosome-local memory.
+    workers : int, optional
+        Maximum number of concurrent workers, default 1, including on HPC.
+        A negative value -k uses max(1, joblib.cpu_count() + 1 - k). The
+        CPU budget, worker validation and the one BLAS thread per worker are
+        described in
+        https://wenbinwu2001.github.io/ldsc_py3/reference/parallel-execution.html.
 
     Raises
     ------
     LDSCConfigError
-        If required paths are absent or a setting lies outside the closed v1
-        compatibility domain.
+        If required paths are absent or a setting violates the builder contract.
     """
 
     baseline_annot_sources: tuple[str, ...]
     plink_prefix: str
     output_dir: str
+    gene_coordinate_file: str
     genome_build: str
     snp_identifier: str
-    chromosomes: tuple[str, ...] = tuple(str(value) for value in range(1, 23))
-    padding_bp: int = 100000
+    padding_bp: int = 0
     gene_exclude_regions: str = "mhc"
-    ld_wind_cm: float = 1.0
+    ld_wind_cm: float | None = None
+    ld_wind_kb: float | None = None
+    ld_wind_snps: int | None = None
     maf_min: float | None = None
     common_maf_min: float = 0.05
     keep_indivs_file: str | None = None
-    regression_snps_file: str | None = None
-    exclude_regions: str = "mhc-and-centromeres"
-    snp_batch_size: int = 128
+    regr_snps_file: str | None = None
+    regr_snps_exclude_regions: str = "mhc-and-centromeres"
+    snp_batch_size: int = DEFAULT_SNP_BATCH_SIZE
     atom_batch_size: int = 64
-    threads: int = 1
+    workers: int = 1
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "baseline_annot_sources", _normalize_path_tuple(self.baseline_annot_sources))
-        object.__setattr__(self, "plink_prefix", _normalize_required_path(self.plink_prefix))
-        object.__setattr__(self, "output_dir", _normalize_required_path(self.output_dir))
-        object.__setattr__(self, "keep_indivs_file", _normalize_optional_path(self.keep_indivs_file))
-        object.__setattr__(self, "regression_snps_file", _normalize_optional_path(self.regression_snps_file))
+        # As on the command line: split the given text at commas, expand each token once and drop blank ones,
+        # before the emptiness check. Expanding first would split a variable's value that holds a comma.
+        sources = self.baseline_annot_sources
+        object.__setattr__(
+            self, "baseline_annot_sources",
+            tuple(split_cli_path_tokens(str(sources) if isinstance(sources, PathLike) else sources)),
+        )
+        _normalize_paths(self, required=("plink_prefix", "output_dir", "gene_coordinate_file"),
+                         optional=("keep_indivs_file", "regr_snps_file"))
         if not self.baseline_annot_sources:
-            raise LDSCConfigError("GeneLDScoreIndexBuildConfig requires baseline_annot_sources.")
-        if self.genome_build != "hg19" or self.snp_identifier not in {"rsid", "chr_pos"}:
             raise LDSCConfigError(
-                "GeneLDScoreIndexBuildConfig requires genome_build='hg19' and "
-                "snp_identifier equal to 'rsid' or 'chr_pos'."
+                "Cannot build a gene LD-score index without baseline annotations. "
+                "Supply --baseline-annot-sources (baseline_annot_sources in Python) covering autosomes 1 through 22."
+            )
+        object.__setattr__(self, "genome_build", normalize_genome_build(self.genome_build))
+        object.__setattr__(self, "snp_identifier", normalize_snp_identifier_mode(self.snp_identifier))
+        if self.genome_build not in {"hg19", "hg38"}:
+            raise LDSCConfigError(
+                f"Cannot build a gene LD-score index with genome_build={self.genome_build!r} and "
+                f"snp_identifier={self.snp_identifier!r}. Index construction requires explicit hg19 or hg38 coordinates. "
+                "Supply --genome-build hg19 or hg38 and the matching --snp-identifier; "
+                "no build inference or liftover is performed by index construction."
             )
         if self.gene_exclude_regions not in {"none", "mhc"}:
-            raise LDSCConfigError("gene_exclude_regions must be 'none' or 'mhc'.")
-        if self.exclude_regions not in {"none", "mhc", "centromeres", "mhc-and-centromeres"}:
             raise LDSCConfigError(
-                "exclude_regions must be 'none', 'mhc', 'centromeres', or 'mhc-and-centromeres'."
+                f"Cannot configure gene exclusions: gene_exclude_regions={self.gene_exclude_regions!r}. "
+                "Choose --gene-exclude-regions none or mhc to match the intended analysis."
+            )
+        if self.regr_snps_exclude_regions not in {"none", "mhc", "centromeres", "mhc-and-centromeres"}:
+            raise LDSCConfigError(
+                f"Cannot configure regression-SNP exclusions: regr_snps_exclude_regions={self.regr_snps_exclude_regions!r}. "
+                "Choose none, mhc, centromeres, or mhc-and-centromeres for --regr-snps-exclude-regions."
             )
         if self.padding_bp < 0:
-            raise LDSCConfigError("padding_bp must be nonnegative.")
-        if self.ld_wind_cm <= 0 or self.snp_batch_size <= 0 or self.atom_batch_size <= 0:
-            raise LDSCConfigError("LD window and construction batch sizes must be positive.")
+            raise LDSCConfigError(
+                f"Cannot extend gene intervals by padding_bp={self.padding_bp!r}: padding must be nonnegative. "
+                "Set --padding-bp to 0 for gene bodies or a positive number of base pairs."
+            )
+        _store_ld_window(self)
+        if self.snp_batch_size <= 0 or self.atom_batch_size <= 0:
+            raise LDSCConfigError(
+                f"Cannot configure gene-index construction: "
+                f"snp_batch_size={self.snp_batch_size!r}, atom_batch_size={self.atom_batch_size!r}. "
+                "Set both --snp-batch-size and --atom-batch-size to positive values."
+            )
         if self.maf_min is not None and not 0 <= self.maf_min <= 0.5:
-            raise LDSCConfigError("maf_min must be in [0, 0.5].")
+            raise LDSCConfigError(
+                f"Cannot configure reference-SNP MAF filtering: maf_min={self.maf_min!r} is outside [0, 0.5]. "
+                "Set --maf-min to the intended minor-allele-frequency threshold within this range, or omit it."
+            )
         if not 0 <= self.common_maf_min <= 0.5:
-            raise LDSCConfigError("common_maf_min must be in [0, 0.5].")
-        if self.threads == 0:
-            raise LDSCConfigError("threads cannot be zero.")
+            raise LDSCConfigError(
+                f"Cannot configure common-SNP counts: common_maf_min={self.common_maf_min!r} is outside [0, 0.5]. "
+                "Set --common-maf-min to the intended minor-allele-frequency threshold within this range."
+            )
+        validate_workers(self.workers, error_type=LDSCConfigError)
 
 
 @dataclass(frozen=True)
-class ReferencePanelBuildConfig:
+class R2MatrixBuildConfig(_LDWindowFields):
     """Configuration for building standard parquet reference panels from PLINK.
 
     This config owns the builder-only SNP restriction path
     ``ref_panel_snps_file``. That setting is not shared through
-    ``GlobalConfig`` because it changes the retained panel rows for one build
+    ``GlobalConfig`` because it changes the retained R2 matrix rows for one build
     run rather than the global identifier or genome-build assumptions.
 
     Parameters
     ----------
     plink_prefix : str or os.PathLike[str]
-        PLINK ``.bed/.bim/.fam`` prefix token. This may be a single prefix or an
-        explicit ``@`` chromosome-suite token.
+        Exact PLINK ``.bed/.bim/.fam`` prefix or plain chromosome-suite stem;
+        globs and explicit ``@`` chromosome-suite tokens are also accepted.
     source_genome_build : {"auto", "hg19", "hg37", "GRCh37", "hg38", "GRCh38"}, optional
         Genome build of the input PLINK coordinates. If ``"auto"``, the
-        build-ref-panel workflow infers the build from PLINK ``.bim`` rows
-        before applying SNP restrictions.
+        workflow checks every PLINK ``.bim`` shard and coordinate restriction
+        before filtering. A concrete source build must agree with existing declarations and
+        bypasses fresh inference for unlabeled inputs. Generic
+        keep lists must have sufficient evidence in auto mode. cM map
+        selection and validation follow source resolution.
     genetic_map_hg19_sources, genetic_map_hg38_sources : str or os.PathLike[str] or None, optional
         Genetic-map paths used to populate cM values for each emitted sidecar.
         Maps are required for every emitted build when ``ld_wind_cm`` is set.
@@ -687,46 +857,51 @@ class ReferencePanelBuildConfig:
     liftover_chain_hg19_to_hg38_file, liftover_chain_hg38_to_hg19_file : str or os.PathLike[str] or None, optional
         Chain files used to populate the opposite-build coordinates. If the
         chain matching the resolved ``source_genome_build`` is omitted, the
-        builder emits a source-build-only panel. Matching chain files are valid
+        builder emits a source-build-only R2 matrix. Matching chain files are valid
         only when the active ``GlobalConfig.snp_identifier`` is in the
         ``chr_pos`` family.
     ld_wind_snps, ld_wind_kb, ld_wind_cm : int, float, float, or None, optional
-        LD window specification. Exactly one must be supplied.
+        LD window specification. Exactly one must be supplied, as a finite
+        number greater than 0, an integer for ``ld_wind_snps``. Stored as
+        ``int`` or ``float``; the R2 Parquet footer records that value.
     maf_min : float or None, optional
         Optional retained-SNP MAF threshold. Default is ``None``.
     ref_panel_snps_file : str or os.PathLike[str] or None, optional
-        Optional SNP list restricting the emitted reference-panel universe.
+        Optional SNP list restricting the SNPs written to the R2 matrix.
         Default is ``None``. The identifier mode comes from
         ``GlobalConfig.snp_identifier``. Restriction files may omit alleles and
         then match by base key. In ``chr_pos``-family modes, the restriction
         file must be aligned to the resolved source reference-panel build; the
         builder never uses ``GlobalConfig.genome_build``.
     keep_indivs_file : str or os.PathLike[str] or None, optional
-        Optional individual keep-file applied before R2 calculation. Default is
-        ``None``.
+        Optional one-column IID keep file applied before R2 calculation. A
+        repeated IID counts once, IIDs match by their exact text, and an IID
+        on more than one ``.fam`` row is rejected. Default is ``None``.
     snp_batch_size : int, optional
         Number of SNPs loaded per pairwise-R2 computation batch. Larger values
-        may improve throughput but use more memory. Default is ``128``.
-    min_r2 : float, optional
+        may improve throughput but use more memory; stored pairs are the same
+        for any value (R2 may differ by one int16 unit from float32 summation
+        order). Default is ``512``.
+    r2_min : float, optional
         Opt-in unbiased-R2 floor for emitted pairs. ``0.0`` (the default, and
         any non-positive value) writes every retained pair, preserving exact
         pairwise completeness. A positive value drops pairs whose unbiased R2
-        is below the threshold, reducing output size and memory at the cost of
-        completeness (the read path treats absent pairs as R2=0). The applied
-        value is recorded as ``ldsc:min_r2`` parquet metadata. Default is
-        ``0.0``.
+        is below the threshold, reducing output size and memory; ``ldscore``
+        rejects such an R2 matrix, while ``query-r2-matrix`` reports dropped pairs as
+        absent. The applied value is recorded as ``ldsc:r2_min`` parquet
+        metadata. Default is ``0.0``.
     overwrite : bool, optional
-        If ``True``, replace current panel artifacts and remove stale
+        If ``True``, replace current R2 matrix artifacts and remove stale
         workflow-owned parquet, metadata, dropped-SNP, or log siblings after a
         successful run. If ``False``, output collisions raise before
         chromosome processing starts. Default is ``False``.
     """
 
     plink_prefix: str | PathLike[str]
+    output_dir: str | PathLike[str]
     source_genome_build: GenomeBuildInput = "auto"
     genetic_map_hg19_sources: str | PathLike[str] | None = None
     genetic_map_hg38_sources: str | PathLike[str] | None = None
-    output_dir: str | PathLike[str] | None = None
     liftover_chain_hg19_to_hg38_file: str | PathLike[str] | None = None
     liftover_chain_hg38_to_hg19_file: str | PathLike[str] | None = None
     ld_wind_snps: int | None = None
@@ -735,70 +910,47 @@ class ReferencePanelBuildConfig:
     maf_min: float | None = None
     ref_panel_snps_file: str | PathLike[str] | None = None
     keep_indivs_file: str | PathLike[str] | None = None
-    snp_batch_size: int = 128
-    min_r2: float = 0.0
+    snp_batch_size: int = DEFAULT_SNP_BATCH_SIZE
+    r2_min: float = 0.0
     overwrite: bool = False
 
     def __post_init__(self) -> None:
         """Normalize build paths and validate liftover and LD-window settings."""
-        object.__setattr__(self, "plink_prefix", _normalize_required_path(self.plink_prefix))
-        try:
-            source_genome_build = normalize_genome_build(self.source_genome_build)
-        except ValueError as exc:
-            raise LDSCConfigError(
-                f"Could not construct ReferencePanelBuildConfig: source_genome_build={self.source_genome_build!r} is invalid. "
-                "Most likely the genome build name is misspelled or unsupported. "
-                "Use 'auto', 'hg19', 'hg38', 'GRCh37', or 'GRCh38'."
-            ) from exc
-        object.__setattr__(self, "source_genome_build", source_genome_build)
+        _normalize_paths(self, required=("plink_prefix",))
+        object.__setattr__(self, "source_genome_build",
+                           _config_genome_build("R2MatrixBuildConfig", "source_genome_build", self.source_genome_build))
         if self.source_genome_build is None:
             raise LDSCConfigError(
-                "Could not construct ReferencePanelBuildConfig: source_genome_build=None is invalid. "
+                "Could not construct R2MatrixBuildConfig: source_genome_build=None is invalid. "
                 "Most likely the build was omitted for a coordinate reference-panel build. "
                 "Use source_genome_build='auto', 'hg19', or 'hg38'."
             )
-        object.__setattr__(self, "genetic_map_hg19_sources", _normalize_optional_path(self.genetic_map_hg19_sources))
-        object.__setattr__(self, "genetic_map_hg38_sources", _normalize_optional_path(self.genetic_map_hg38_sources))
-        object.__setattr__(
+        _normalize_paths(
             self,
-            "liftover_chain_hg19_to_hg38_file",
-            _normalize_optional_path(self.liftover_chain_hg19_to_hg38_file),
+            required=("output_dir",),
+            optional=("genetic_map_hg19_sources", "genetic_map_hg38_sources", "liftover_chain_hg19_to_hg38_file",
+                      "liftover_chain_hg38_to_hg19_file", "ref_panel_snps_file", "keep_indivs_file"),
         )
-        object.__setattr__(
-            self,
-            "liftover_chain_hg38_to_hg19_file",
-            _normalize_optional_path(self.liftover_chain_hg38_to_hg19_file),
-        )
-        object.__setattr__(self, "output_dir", _normalize_required_path(self.output_dir))
-        object.__setattr__(self, "ref_panel_snps_file", _normalize_optional_path(self.ref_panel_snps_file))
-        object.__setattr__(self, "keep_indivs_file", _normalize_optional_path(self.keep_indivs_file))
-        windows = [self.ld_wind_snps, self.ld_wind_kb, self.ld_wind_cm]
-        if sum(value is not None for value in windows) != 1:
-            raise LDSCConfigError(_one_ld_window_message("ReferencePanelBuildConfig"))
+        _store_ld_window(self)
         source_map = None
         if self.source_genome_build == "hg19":
             source_map = self.genetic_map_hg19_sources
         elif self.source_genome_build == "hg38":
             source_map = self.genetic_map_hg38_sources
-        if self.ld_wind_cm is not None and self.source_genome_build is not None and source_map is None:
+        if self.ld_wind_cm is not None and self.source_genome_build in {"hg19", "hg38"} and source_map is None:
             raise LDSCConfigError(
-                f"Could not construct ReferencePanelBuildConfig: ld_wind_cm requires a {self.source_genome_build} genetic map path. "
+                f"Could not construct R2MatrixBuildConfig: ld_wind_cm requires a {self.source_genome_build} genetic map path. "
                 "Most likely cM-window LD scores were requested without the matching genetic map. "
                 f"Set genetic_map_{self.source_genome_build}_sources or use ld_wind_snps/ld_wind_kb."
             )
-        if self.ld_wind_snps is not None and self.ld_wind_snps <= 0:
-            raise LDSCConfigError(_positive_number_message("ReferencePanelBuildConfig", "ld_wind_snps", self.ld_wind_snps))
-        if self.ld_wind_kb is not None and self.ld_wind_kb <= 0:
-            raise LDSCConfigError(_positive_number_message("ReferencePanelBuildConfig", "ld_wind_kb", self.ld_wind_kb))
-        if self.ld_wind_cm is not None and self.ld_wind_cm <= 0:
-            raise LDSCConfigError(_positive_number_message("ReferencePanelBuildConfig", "ld_wind_cm", self.ld_wind_cm))
         if self.maf_min is not None and not 0 <= self.maf_min <= 0.5:
-            raise LDSCConfigError(_range_message("ReferencePanelBuildConfig", "maf_min", self.maf_min, "[0, 0.5]"))
+            raise LDSCConfigError(_range_message("R2MatrixBuildConfig", "maf_min", self.maf_min, "[0, 0.5]"))
         if self.snp_batch_size <= 0:
-            raise LDSCConfigError(_positive_number_message("ReferencePanelBuildConfig", "snp_batch_size", self.snp_batch_size))
-        if self.min_r2 > 1:
+            raise LDSCConfigError(_positive_number_message("R2MatrixBuildConfig", "snp_batch_size", self.snp_batch_size))
+        if not math.isfinite(self.r2_min) or self.r2_min > 1:
             raise LDSCConfigError(
-                f"Could not construct ReferencePanelBuildConfig: min_r2={self.min_r2!r} must not exceed 1. "
+                f"Could not construct R2MatrixBuildConfig: r2_min={self.r2_min!r} must be a finite "
+                "number no greater than 1. "
                 "Most likely an R2 percentage or invalid threshold was supplied. "
                 "Use a decimal threshold in [0, 1]."
             )
@@ -808,7 +960,7 @@ class ReferencePanelBuildConfig:
 class MungeConfig:
     """Configuration for legacy-compatible summary-statistics munging.
 
-    This dataclass preserves the established LDSC munging behavior while
+    This dataclass preserves the established legacy LDSC munging behavior while
     exposing the options through an explicit Python object rather than a script
     namespace. Coordinate hints for ``CHR`` and ``POS`` may be supplied through
     ``column_hints``; when omitted, the shared column-inference registry accepts
@@ -817,30 +969,58 @@ class MungeConfig:
     Parameters
     ----------
     output_dir : str or os.PathLike[str]
-        Directory that receives workflow-owned ``sumstats.parquet`` and/or
-        ``sumstats.sumstats.gz`` artifacts. Identity provenance is embedded in
-        the self-describing ``sumstats.parquet`` footer rather than a separate
+        Directory that receives workflow-owned ``<trait>.parquet`` and/or
+        ``<trait>.sumstats.gz`` artifacts (``sumstats.parquet`` and ``sumstats.gz``
+        when no trait label is supplied). Identity provenance is embedded in
+        the self-describing Parquet footer rather than a separate
         ``metadata.json`` sidecar; the only ``diagnostics/`` artifacts are
         ``diagnostics/sumstats.log`` and ``diagnostics/dropped_snps/``.
     raw_sumstats_file : str or os.PathLike[str] or None, optional
         Raw summary-statistics file to munge. Exact-one glob patterns are
         resolved by the workflow before entering the legacy kernel. Default is
         ``None``.
+    column_hints : dict of str to str, optional
+        Raw header to read for a field, keyed like the ``munge-sumstats``
+        column options: ``snp``, ``chr``, ``pos``, ``a1``, ``a2``, ``p``,
+        ``frq``, ``info``, ``nstudy``, ``N_col``, ``N_cas_col`` and
+        ``N_con_col``, where ``N``, ``N_cas`` and ``N_con`` are accepted as
+        the same three sample-size keys. ``signed_sumstats`` takes
+        ``"<column>,<null value>"`` and ``info_list`` a comma-separated list of
+        column names. A hint replaces the column the reader would infer for
+        that field; any other key raises ``LDSCConfigError``. Default is
+        ``{}``.
     N, N_cas, N_con : float or None, optional
-        Sample-size overrides forwarded to the munging kernel. Defaults are
-        ``None``.
-    info_min : float, optional
-        Minimum INFO score. Default is ``0.9``.
-    maf_min : float, optional
-        Minimum allele frequency. Default is ``0.01``.
-    n_min, nstudy_min : float or None, optional
-        Optional row filters for sample size and study count. Defaults are
-        ``None``.
+        Constant sample-size fallbacks. Per-variant N or paired case/control
+        columns take precedence. Otherwise ``N`` is used when supplied, or
+        ``N_cas + N_con`` when both counts are supplied. Defaults are ``None``.
+    info_min : float or None, optional
+        Minimum INFO score. Default is ``None``: apply the legacy LDSC threshold
+        ``0.9`` when an INFO column is selected and skip INFO filtering
+        otherwise. An explicit value requires an INFO column; without one the
+        run fails before reading rows.
+    maf_min : float or None, optional
+        Minimum folded minor-allele frequency. Default is ``None``: apply the
+        legacy LDSC threshold ``0.01`` when a frequency column is selected and skip
+        MAF filtering otherwise. An explicit value requires a frequency column.
+        The input frequency is preserved as ``FRQ`` without folding whenever
+        present; ``FRQ`` is omitted when no frequency column is selected.
+    N_min, nstudy_min : float or None, optional
+        Optional row filters for sample size and study count. For per-variant
+        N, an omitted or zero ``N_min`` uses its 90th percentile divided by
+        1.5. Constant N is assigned after filtering and is not filtered by
+        ``N_min``. Study-count filtering applies only without per-variant N;
+        an omitted or zero ``nstudy_min`` uses the maximum study count.
+        Defaults are ``None``, preserving legacy LDSC behavior.
     chunk_size : int, optional
         Number of input rows processed per chunk. Default is ``1_000_000``.
     output_format : {"parquet", "tsv.gz", "both"}, optional
-        Curated sumstats disk format written by the public workflow. Default is
+        Munged summary-statistics disk format written by the public workflow. Default is
         ``"parquet"``.
+    trait_name : str or None, optional
+        Optional trait label, stored in Parquet metadata and used for filenames
+        after filesystem sanitization. Defaults to ``None``. Surrounding whitespace
+        is trimmed; blank labels are rejected. See ``SumstatsMunger.write_output``
+        for filename sanitization and collision behavior.
     sumstats_snps_file : str or os.PathLike[str] or None, optional
         Optional headered summary-statistics SNP keep-list path. In ``rsid``
         mode, central ``SNP`` aliases identify the keep-list column. In
@@ -849,33 +1029,37 @@ class MungeConfig:
         define retained coordinates. Restriction files may omit alleles even in
         allele-aware modes; allele-free restrictions match by base key before
         later artifact cleanup. This option restricts rows only; it does not
-        rewrite alleles or reorder output. Default is ``None``.
-    use_hm3_snps : bool, optional
-        If ``True``, restrict summary-statistics rows to the packaged curated
-        HM3 SNP map. Mutually exclusive with ``sumstats_snps_file``. Default is
-        ``False``.
+        rewrite alleles or reorder output. A custom file replaces the default HM3
+        restriction. Mutually exclusive with ``no_snp_restriction``. Default is
+        ``None``: use packaged HM3 unless keep-list filtering is disabled.
+        Custom lists require ``liftover_chain_file`` for different source/output
+        builds, even when their rows happen to be HM3 SNPs.
+    no_snp_restriction : bool, optional
+        Disable SNP keep-list restriction while retaining ordinary QC. Mutually
+        exclusive with ``sumstats_snps_file``. Default is ``False``: use the
+        packaged HM3 map when no custom file is supplied.
     source_genome_build : {"auto", "hg19", "hg37", "GRCh37", "hg38", "GRCh38"}, optional
         Genome build of raw ``CHR``/``POS`` coordinates. ``"auto"`` asks the
-        munger to infer the source build from the raw file. Default is
-        ``"auto"``.
+        munger to check raw source chromosomes and coordinate keep lists.
+        Default is ``"auto"``. A concrete source build must agree with existing declarations and
+        bypasses fresh inference for unlabeled inputs.
+        If any required source build cannot be resolved, supply an explicit
+        build; the requested output build is never used to guess the source.
     output_genome_build : {"hg19", "hg37", "GRCh37", "hg38", "GRCh38"} or None, optional
-        Desired output coordinate build for ``chr_pos``-family munging. When
-        it differs from the resolved source build, exactly one liftover method
-        is required. The workflow requires this field in coordinate-family
-        modes and rejects it in rsID-family modes. Default is ``None``.
+        Desired output coordinate build. Required explicitly in coordinate-family
+        modes and rejected in rsID-family modes. Default is ``None``. Matching
+        source/output builds require no liftover. Different builds use automatic
+        HM3 quick liftover under packaged restriction; custom-list or unrestricted
+        runs require a chain file. Unresolved source builds abort before QC.
     liftover_chain_file : str or os.PathLike[str] or None, optional
-        Chain file used to convert ``CHR``/``POS`` from the resolved source
-        build to ``output_genome_build``. Mutually exclusive with
-        ``use_hm3_quick_liftover``. Sumstats liftover is valid only in
-        ``chr_pos``-family modes; it updates coordinates and does not rewrite
-        ``SNP``. Default is ``None``.
-    use_hm3_quick_liftover : bool, optional
-        If ``True``, use the packaged curated dual-build HM3 map for a
-        coordinate-only quick liftover after HM3 SNP restriction. Requires
-        ``use_hm3_snps`` and is mutually exclusive with ``liftover_chain_file``.
-        If the resolved source build already equals ``output_genome_build``,
-        the workflow warns and ignores this flag.
-        Default is ``False``.
+        Chain file for source-to-output liftover of coordinates only. When omitted,
+        different builds under the default packaged restriction use automatic
+        quick liftover from package-bundled reference HM3 metadata. Supplying a
+        chain disables quick liftover without changing the SNP restriction.
+        A chain is required for custom-list or unrestricted cross-build runs and
+        ignored when builds match. Liftover never rewrites ``SNP`` labels and is
+        valid only in coordinate-family modes with an explicit output build.
+        Default is ``None``.
     signed_sumstats_spec : str or None, optional
         Signed statistic specification passed through to the legacy kernel.
         Default is ``None``.
@@ -890,52 +1074,49 @@ class MungeConfig:
         non-missing tokens, for example ``IMPINFO=0.852,0.113,NA``. Mixed
         nonnumeric tokens are rejected with a repair suggestion. Default is
         ``()``.
-    a1_inc, keep_maf : bool, optional
-        Legacy munging switches preserved for behavior compatibility. Defaults
-        are ``False``. (DANER parsing is selected via ``sumstats_format``, e.g.
-        ``"daner-old"`` / ``"daner-new"``.)
+    a1_inc : bool, optional
+        Assert that A1 is the increasing allele for every row and derive
+        positive Z from P without using a signed statistic. Default is
+        ``False``. DANER parsing is selected via ``sumstats_format``.
     overwrite : bool, optional
-        If ``True``, replace current fixed sumstats outputs and remove stale
-        owned ``sumstats.*`` siblings after a successful run. If ``False``, any
-        owned sumstats artifact collision raises before the munging kernel
+        If ``True``, replace current outputs and remove stale sibling formats
+        for the same resolved trait filename after a successful run. If ``False``, any
+        owned summary-statistics artifact collision raises before the munging kernel
         runs. Default is ``False``.
     """
     output_dir: str | PathLike[str] | None = None
     raw_sumstats_file: str | PathLike[str] | None = None
-    compression: str = "auto"
     output_format: str = "parquet"
     trait_name: str | None = None
     column_hints: dict[str, str] = field(default_factory=dict)
     N: float | None = None
     N_cas: float | None = None
     N_con: float | None = None
-    info_min: float = 0.9
-    maf_min: float = 0.01
-    n_min: float | None = None
+    info_min: float | None = None
+    maf_min: float | None = None
+    N_min: float | None = None
     nstudy_min: float | None = None
     chunk_size: int = 1_000_000
     sumstats_snps_file: str | PathLike[str] | None = None
-    use_hm3_snps: bool = False
+    no_snp_restriction: bool = False
     source_genome_build: GenomeBuildInput = "auto"
     output_genome_build: GenomeBuildInput | None = None
     liftover_chain_file: str | PathLike[str] | None = None
-    use_hm3_quick_liftover: bool = False
     signed_sumstats_spec: str | None = None
     ignore_columns: tuple[str, ...] = field(default_factory=tuple)
     info_list_columns: tuple[str, ...] = field(default_factory=tuple)
     sumstats_format: str = "auto"
     a1_inc: bool = False
-    keep_maf: bool = False
     overwrite: bool = False
 
     def __post_init__(self) -> None:
         """Validate munging thresholds and normalize optional file paths."""
-        if self.info_min < 0:
+        if self.info_min is not None and self.info_min < 0:
             raise LDSCConfigError(
                 f"Could not construct MungeConfig: info_min={self.info_min!r} must be non-negative. "
                 "Most likely a negative INFO threshold was supplied. Set info_min to 0 or higher."
             )
-        if self.maf_min < 0 or self.maf_min > 0.5:
+        if self.maf_min is not None and not 0 <= self.maf_min <= 0.5:
             raise LDSCConfigError(_range_message("MungeConfig", "maf_min", self.maf_min, "[0, 0.5]"))
         if self.chunk_size <= 0:
             raise LDSCConfigError(_positive_number_message("MungeConfig", "chunk_size", self.chunk_size))
@@ -943,58 +1124,135 @@ class MungeConfig:
             raise LDSCConfigError(_invalid_choice_message("MungeConfig", "output_format", self.output_format, "'parquet', 'tsv.gz', or 'both'"))
         if self.sumstats_format not in {"auto", "plain", "daner-old", "daner-new"}:
             raise LDSCConfigError(_invalid_choice_message("MungeConfig", "sumstats_format", self.sumstats_format, "'auto', 'plain', 'daner-old', or 'daner-new'"))
-        try:
-            source_genome_build = normalize_genome_build(self.source_genome_build)
-        except ValueError as exc:
-            raise LDSCConfigError(
-                f"Could not construct MungeConfig: source_genome_build={self.source_genome_build!r} is invalid. "
-                "Most likely the genome build name is misspelled or unsupported. "
-                "Use 'auto', 'hg19', 'hg38', 'GRCh37', or 'GRCh38'."
-            ) from exc
+        source_genome_build = _config_genome_build("MungeConfig", "source_genome_build", self.source_genome_build)
         if source_genome_build is None:
             raise LDSCConfigError(
                 "Could not construct MungeConfig: source_genome_build=None is invalid. "
                 "Most likely the raw coordinate build was omitted. "
                 "Use source_genome_build='auto', 'hg19', or 'hg38'."
             )
-        try:
-            output_genome_build = normalize_genome_build(self.output_genome_build)
-        except ValueError as exc:
-            raise LDSCConfigError(
-                f"Could not construct MungeConfig: output_genome_build={self.output_genome_build!r} is invalid. "
-                "Most likely the output genome build name is misspelled or unsupported. "
-                "Use 'hg19', 'hg38', 'GRCh37', or 'GRCh38', or omit it for rsID workflows."
-            ) from exc
+        output_genome_build = _config_genome_build(
+            "MungeConfig", "output_genome_build", self.output_genome_build, likely="the output genome build name",
+            choices="'hg19', 'hg38', 'GRCh37', or 'GRCh38', or omit it for rsID workflows",
+        )
         if output_genome_build == "auto":
             raise LDSCConfigError(
                 "Could not construct MungeConfig: output_genome_build='auto' is invalid. "
                 "Most likely an inference setting was used for an output coordinate build. "
                 "Choose a concrete output_genome_build of 'hg19' or 'hg38'."
             )
-        object.__setattr__(self, "output_dir", _normalize_optional_path(self.output_dir))
-        object.__setattr__(self, "raw_sumstats_file", _normalize_optional_path(self.raw_sumstats_file))
-        object.__setattr__(self, "sumstats_snps_file", _normalize_optional_path(self.sumstats_snps_file))
+        _normalize_paths(self, optional=("output_dir", "raw_sumstats_file", "sumstats_snps_file", "liftover_chain_file"))
         object.__setattr__(self, "source_genome_build", source_genome_build)
         object.__setattr__(self, "output_genome_build", output_genome_build)
-        object.__setattr__(self, "liftover_chain_file", _normalize_optional_path(self.liftover_chain_file))
-        object.__setattr__(self, "trait_name", _normalize_trait_name(self.trait_name))
+        object.__setattr__(self, "trait_name", normalize_trait_name(self.trait_name))
         object.__setattr__(self, "ignore_columns", tuple(self.ignore_columns))
         object.__setattr__(self, "info_list_columns", tuple(self.info_list_columns))
+        unknown = [key for key in self.column_hints if key not in _COLUMN_HINT_KEYS]
+        if unknown:
+            raise LDSCConfigError(
+                f"Could not construct MungeConfig: column_hints has unknown key(s) {', '.join(map(repr, unknown))}. "
+                "Most likely a key is misspelled; an unknown key would leave that column to inference. "
+                f"Accepted keys: {', '.join(_COLUMN_HINT_KEYS)}."
+            )
         object.__setattr__(self, "column_hints", dict(self.column_hints))
-        if self.sumstats_snps_file is not None and self.use_hm3_snps:
-            raise LDSCConfigError(_mutually_exclusive_message("MungeConfig", "sumstats_snps_file", "use_hm3_snps"))
-        if self.use_hm3_quick_liftover and not self.use_hm3_snps:
+        if self.sumstats_snps_file is not None and self.no_snp_restriction:
             raise LDSCConfigError(
-                "Could not construct MungeConfig: use_hm3_quick_liftover=True requires use_hm3_snps=True. "
-                "Most likely quick liftover was enabled without selecting the packaged HM3 SNP set. "
-                "Enable use_hm3_snps or use a chain-file liftover option instead."
+                "Could not construct MungeConfig: sumstats_snps_file and no_snp_restriction are mutually exclusive. "
+                "A custom keep-list cannot be combined with disabling SNP restriction. Set only one."
             )
-        if self.liftover_chain_file is not None and self.use_hm3_quick_liftover:
+
+
+def normalize_prevalence_pair(samp_prev, pop_prev) -> tuple[float | None, float | None]:
+    """Return one trait's ``(samp_prev, pop_prev)``, or ``(None, None)`` for a quantitative trait.
+
+    NaN and ``None`` both mark a missing prevalence. A value that is not a
+    number raises ``LDSCConfigError``; the pair is then checked by
+    :func:`validate_prevalences`. ``RegressionConfig`` and the ``rg``
+    prevalence parsers apply this rule, so a half-specified pair fails before
+    any fit instead of leaving the trait silently on the observed scale.
+    """
+    values = []
+    for value in (samp_prev, pop_prev):
+        if value is not None:
+            try:
+                if isinstance(value, (bool, str, bytes)):
+                    raise TypeError
+                value = float(value)
+            except (TypeError, ValueError):
+                raise LDSCConfigError(
+                    f"A prevalence is not a number (samp_prev={samp_prev!r}, pop_prev={pop_prev!r}). "
+                    "Pass a probability strictly between 0 and 1, or `nan` for a quantitative trait."
+                ) from None
+            if math.isnan(value):
+                value = None
+        values.append(value)
+    samp, pop = values
+    validate_prevalences(math.nan if samp is None else samp, math.nan if pop is None else pop)
+    return samp, pop
+
+
+def validate_prevalences(samp_prev, pop_prev, *, pop_name: str = "pop_prev", allow_quantitative: bool = True) -> None:
+    """Check sample and population prevalences element-wise: the one binary-trait prevalence rule.
+
+    Parameters
+    ----------
+    samp_prev, pop_prev : float or array_like
+        Sample and population prevalences; they broadcast against each other.
+        A binary trait needs both values in the open interval ``(0, 1)``.
+    pop_name : str, optional
+        Name of the population-prevalence argument in messages, for example
+        ``"pop_prev_range"`` for the endpoints of a sensitivity grid. Its
+        command-line flag is the name with hyphens. Default ``"pop_prev"``.
+    allow_quantitative : bool, optional
+        Accept a trait whose two values are both NaN as a quantitative trait.
+        Default ``True``; liability-scale conversion of a saved estimate
+        passes ``False``, because it needs both prevalences, and then any NaN
+        is reported as a missing prevalence.
+
+    Raises
+    ------
+    LDSCConfigError
+        If a value is not a number, a value is NaN where the trait cannot be
+        quantitative, or a value lies outside ``(0, 1)``. Messages list the
+        given values, with a missing (NaN) value shown as ``None``.
+    """
+    quantitative_hint = ", or `nan` for a quantitative trait." if allow_quantitative else "."
+    try:
+        samp, pop = np.broadcast_arrays(np.asarray(samp_prev, dtype=np.float64), np.asarray(pop_prev, dtype=np.float64))
+    except (TypeError, ValueError):
+        raise LDSCConfigError(
+            f"A prevalence is not a number (samp_prev={samp_prev!r}, {pop_name}={pop_prev!r}). "
+            f"Pass a probability strictly between 0 and 1{quantitative_hint}"
+        ) from None
+    shown = f"(samp_prev={_prevalence_text(samp_prev)}, {pop_name}={_prevalence_text(pop_prev)})"
+    flags = f"`--samp-prev`/`--{pop_name.replace('_', '-')}`"
+    if allow_quantitative:
+        if np.any(np.isnan(samp) != np.isnan(pop)):
             raise LDSCConfigError(
-                "Could not construct MungeConfig: liftover_chain_file and use_hm3_quick_liftover are mutually exclusive. "
-                "Most likely two liftover methods were selected for the same munge-sumstats run. "
-                "Choose either a chain file or HM3 quick liftover, not both."
+                f"A trait has exactly one of sample/population prevalence specified {shown}. "
+                "Set both for a binary trait, or leave both unset (`nan`) for a quantitative trait."
             )
+        quantitative = np.isnan(samp)
+    else:
+        if np.any(np.isnan(samp) | np.isnan(pop)):
+            raise LDSCConfigError(
+                f"Liability-scale conversion received a missing (NaN) prevalence {shown}. "
+                f"Give both {flags.replace('/', ' and ')} a probability strictly between 0 and 1."
+            )
+        quantitative = np.zeros(samp.shape, dtype=bool)
+    if not np.all(quantitative | ((samp > 0) & (samp < 1) & (pop > 0) & (pop < 1))):
+        raise LDSCConfigError(
+            f"Liability-scale conversion received a prevalence outside the open interval (0, 1) {shown}. "
+            f"Most likely {flags} was given a value <= 0 or >= 1. "
+            f"Pass a probability strictly between 0 and 1{quantitative_hint}"
+        )
+
+
+def _prevalence_text(value) -> str:
+    """Return a prevalence, or a list of them, as messages show it: ``None`` for a missing value."""
+    values = np.asarray(value, dtype=np.float64)
+    shown = [None if math.isnan(item) else item for item in values.ravel().tolist()]
+    return repr(shown[0] if values.ndim == 0 else shown)
 
 
 @dataclass(frozen=True)
@@ -1003,66 +1261,71 @@ class RegressionConfig:
 
     Parameters
     ----------
-    n_blocks : int, optional
+    num_blocks : int, optional
         Requested number of block-jackknife partitions. Default is ``200``.
     use_common_counts : bool, optional
-        If ``True``, prefer the LD-score metadata ``common_reference_snp_counts`` vector
-        when it is available; otherwise use ``all_reference_snp_counts``.
+        If ``True``, scale estimates by the LD-score metadata common-SNP counts;
+        if ``False``, by the all-SNP counts. The selected counts must be present
+        for every model column, and the other kind is never substituted.
         Default is ``True``.
     use_intercept : bool, optional
         If ``False``, constrain the intercept to the LDSC default for the model
         being fit. Default is ``True``.
     intercept_h2, intercept_gencov : float or None, optional
         Fixed intercept values for single-trait and cross-trait models. In
-        multi-trait rg runs, scalar values are broadcast to every pair.
+        multi-trait ``rg`` runs, scalar values are broadcast to every pair.
         Defaults are ``None``.
     two_step_cutoff : float or None, optional
         Inclusive chi-square cutoff for the two-step estimator's step-1 SNP set
         (``chi^2 <= cutoff`` is retained; deviates from legacy LDSC's strict
         ``chi^2 < cutoff``). Default is ``None``, in which case single-annotation
-        h2 and single-annotation rg with a free h2 intercept fall back to the
+        ``h2`` and single-annotation ``rg`` with a free ``h2`` intercept fall back to the
         legacy default cutoff of ``30``.
     chisq_max : float or None, optional
-        Inclusive maximum chi-square retained for regression fitting. For h2 and
-        partitioned-h2 this keeps ``chi^2 <= chisq_max``; for rg it keeps
-        ``Z1^2 * Z2^2 <= chisq_max^2`` (legacy's opt-in rg filter). Both retain
+        Inclusive maximum chi-square retained for regression fitting. For ``h2`` and
+        ``partitioned-h2`` this keeps ``chi^2 <= chisq_max``; for ``rg`` it keeps
+        ``Z1^2 * Z2^2 <= chisq_max^2`` (legacy LDSC's opt-in ``rg`` filter). Both retain
         the boundary inclusively, deviating from legacy LDSC's strict ``<``.
-        Default is ``None``. When unset, partitioned-h2 (multi-annotation)
+        Default is ``None``. When unset, ``partitioned-h2`` (multi-annotation)
         applies the legacy default outlier cap ``max(0.001 * N.max(), 80)`` to
-        down-weight extreme-chi-square SNPs; single-annotation h2 stays uncapped
+        down-weight extreme-chi-square SNPs; single-annotation ``h2`` stays uncapped
         and relies on the two-step estimator instead.
-    samp_prev, pop_prev : float, list of float, or None, optional
-        Liability-scale prevalence inputs for binary traits: each a probability
-        in the open interval ``(0, 1)``, or NaN/None for a quantitative trait.
-        For ``h2`` / ``partitioned-h2`` these are scalars stored here; for ``rg``
-        the resolved per-trait list is passed to ``estimate_rg_pairs`` rather than
-        stored on this (per-run) config. Both must be supplied together. Defaults
-        are ``None`` (observed scale).
+    samp_prev, pop_prev : float or None, optional
+        Liability-scale prevalence inputs of an ``h2`` or ``partitioned-h2``
+        binary trait: both a probability in the open interval ``(0, 1)``, or
+        both NaN/None for a quantitative trait (NaN is stored as ``None``).
+        Supplying only one, or a value outside ``(0, 1)``, raises
+        ``LDSCConfigError``. For ``rg`` the per-trait pairs are passed to
+        ``estimate_rg_pairs`` instead of this config, which rejects a config
+        that sets them. Defaults are ``None`` (observed scale).
     allow_identity_downgrade : bool, optional
         If ``True``, same-family allele-aware/base regression inputs may run
-        under the base identity mode. Cross-family mixes remain rejected.
+        under the base SNP identifier mode. Cross-family mixes remain rejected.
         Original modes and dropped duplicate counts are logged by regression
         workflows, not persisted in detail metadata. Default is ``False``.
     """
-    n_blocks: int = 200
+    num_blocks: int = 200
     use_common_counts: bool = True
     use_intercept: bool = True
     intercept_h2: float | None = None
     intercept_gencov: float | None = None
     two_step_cutoff: float | None = None
     chisq_max: float | None = None
-    samp_prev: float | list[float] | None = None
-    pop_prev: float | list[float] | None = None
+    samp_prev: float | None = None
+    pop_prev: float | None = None
     allow_identity_downgrade: bool = False
 
     def __post_init__(self) -> None:
         """Validate regression hyperparameters after dataclass construction."""
-        if self.n_blocks <= 1:
+        if self.num_blocks <= 1:
             raise LDSCConfigError(
-                f"Could not construct RegressionConfig: n_blocks={self.n_blocks!r} must be greater than 1. "
-                "Most likely too few jackknife blocks were requested. Set n_blocks to at least 2."
+                f"Could not construct RegressionConfig: num_blocks={self.num_blocks!r} must be greater than 1. "
+                "Most likely too few jackknife blocks were requested. Set num_blocks to at least 2."
             )
         if self.two_step_cutoff is not None and self.two_step_cutoff <= 0:
             raise LDSCConfigError(_positive_number_message("RegressionConfig", "two_step_cutoff", self.two_step_cutoff))
         if self.chisq_max is not None and self.chisq_max <= 0:
             raise LDSCConfigError(_positive_number_message("RegressionConfig", "chisq_max", self.chisq_max))
+        samp_prev, pop_prev = normalize_prevalence_pair(self.samp_prev, self.pop_prev)
+        object.__setattr__(self, "samp_prev", samp_prev)
+        object.__setattr__(self, "pop_prev", pop_prev)

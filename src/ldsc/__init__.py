@@ -1,40 +1,45 @@
-"""ldsc package public surface.
+"""``ldsc`` package public surface.
 
 Core functionality:
-    Re-export the refactored LDSC workflow classes, reference-panel builders
-    and loaders, configuration dataclasses, and convenience helpers from a
-    single import location.
+    Re-export the LDSC3 workflow classes, the R2 matrix builder,
+    reference-panel loaders, configuration dataclasses, and convenience
+    helpers from a single import location.
 
 Overview
 --------
-This module is the top-level public API for the refactored package. Import from
-``ldsc`` when you want the supported package surface rather than the internal
-``ldsc._kernel`` implementation modules. The exports here mirror the main user
-workflows: annotation building, parquet reference-panel building, exact gene
+This module is the top-level public API for LDSC3. Import from
+``ldsc`` when you want the supported package surface; the private domain
+packages (``ldsc._core``, ``ldsc._ldscore`` and the others) hold the
+implementation. The exports here mirror the main user
+workflows: annotation building, R2 matrix building, exact gene
 LD-score index construction, LD-score calculation, summary-statistics munging,
-regression, output writing, and genome-build inference for ``chr_pos`` inputs.
+regression, output writing, genome-build inference for ``chr_pos`` inputs, and
+lazy access to result plotting and liability-scale post-processing.
 
 Design Notes
 ------------
 - Only stable public objects should be re-exported here.
-- Internal compute kernels remain under ``ldsc._kernel`` and are not part of
-  the intended user-facing API.
+- Every module whose package name starts with an underscore is private and
+  not part of the user-facing API, even when a name it defines is exported here.
+- Plotting exports are resolved lazily so importing ``ldsc`` does not import
+  Matplotlib until a figure-producing path is used.
 
 Example
 -------
->>> from ldsc import GlobalConfig, ReferencePanelBuilder
+>>> from ldsc import GlobalConfig, R2MatrixBuilder
 >>> GlobalConfig().snp_identifier
 'chr_pos_allele_aware'
->>> isinstance(ReferencePanelBuilder(), ReferencePanelBuilder)
+>>> isinstance(R2MatrixBuilder(), R2MatrixBuilder)
 True
 """
 
 from importlib import import_module
 
-from .annotation_builder import (
+from ._annotation.builder import (
     AnnotationBuilder,
     AnnotationBundle,
-    run_bed_to_annot,
+    AnnotationResult,
+    run_annotate,
 )
 from .config import (
     AnnotationBuildConfig,
@@ -43,13 +48,12 @@ from .config import (
     GeneLDScoreIndexBuildConfig,
     LDScoreConfig,
     MungeConfig,
-    ReferencePanelBuildConfig,
+    R2MatrixBuildConfig,
     RefPanelConfig,
     RegressionConfig,
     get_global_config,
     reset_global_config,
     set_global_config,
-    validate_config_compatibility,
 )
 from .errors import (
     LDSCConfigError,
@@ -60,43 +64,62 @@ from .errors import (
     LDSCUsageError,
     LDSCUserError,
 )
-from .genome_build_inference import (
+from ._genome.build_inference import (
     ChrPosBuildInference,
     infer_chr_pos_build,
     resolve_genome_build,
     resolve_chr_pos_table,
 )
-from .hm3 import load_hm3_curated_map
-from .ldscore_calculator import ChromLDScoreResult, LDScoreCalculator, LDScoreResult, run_ldscore
-from .gene_ldscore_index import build_gene_ldscore_index, load_gene_ldscore_index
-from .outputs import (
+from ._genome.hm3 import load_hm3_curated_map
+from ._ldscore.calculator import LDScoreCalculator
+from ._ldscore.gene_index.build import build_gene_ldscore_index
+from ._ldscore.gene_index.artifact import load_gene_ldscore_index
+from ._regression.outputs import (
     H2DirectoryWriter,
     H2OutputConfig,
-    LDScoreDirectoryWriter,
-    LDScoreOutputConfig,
     PartitionedH2DirectoryWriter,
     PartitionedH2OutputConfig,
+    QuantileH2DirectoryWriter,
+    QuantileH2OutputConfig,
     RgDirectoryWriter,
     RgOutputConfig,
 )
-from .ref_panel_builder import ReferencePanelBuildResult, ReferencePanelBuilder, run_build_ref_panel
-from ._kernel.ref_panel import ParquetR2RefPanel, PlinkRefPanel, RefPanel, RefPanelLoader
-from .r2_query import R2Panel, query_r2, unbiased_r2_to_pearson_r
+from ._ldscore.outputs import LDScoreDirectoryWriter, LDScoreOutputConfig
+from ._ldscore.results import LDScoreResult
+from ._ldscore.workflow import run_ldscore
+from ._refpanel.builder import R2MatrixBuildResult, R2MatrixBuilder, run_build_r2_matrix
+from ._refpanel.adapters import R2MatrixRefPanel, PlinkRefPanel, RefPanel, RefPanelLoader
+from ._refpanel.query import R2Matrix, query_r2_matrix, unbiased_r2_to_pearson_r
 
 _LAZY_EXPORTS = {
-    "MungeRunSummary": (".sumstats_munger", "MungeRunSummary"),
-    "RawSumstatsInference": (".sumstats_munger", "RawSumstatsInference"),
-    "SumstatsMunger": (".sumstats_munger", "SumstatsMunger"),
-    "SumstatsTable": (".sumstats_munger", "SumstatsTable"),
-    "infer_raw_sumstats": (".sumstats_munger", "infer_raw_sumstats"),
-    "load_sumstats": (".sumstats_munger", "load_sumstats"),
-    "load_ldscore_from_dir": (".regression_runner", "load_ldscore_from_dir"),
-    "LegacyLDScoreConverter": (".legacy_ldscore_converter", "LegacyLDScoreConverter"),
-    "LegacyLDScoreConversionResult": (".legacy_ldscore_converter", "LegacyLDScoreConversionResult"),
-    "convert_ldsc2_ldscores": (".legacy_ldscore_converter", "convert_ldsc2_ldscores"),
-    "RegressionDataset": (".regression_runner", "RegressionDataset"),
-    "RegressionRunner": (".regression_runner", "RegressionRunner"),
-    "RgResultFamily": (".regression_runner", "RgResultFamily"),
+    "MungeRunSummary": ("._sumstats.munger", "MungeRunSummary"),
+    "RawSumstatsInference": ("._sumstats.munger", "RawSumstatsInference"),
+    "SumstatsMunger": ("._sumstats.munger", "SumstatsMunger"),
+    "SumstatsTable": ("._sumstats.table", "SumstatsTable"),
+    "infer_raw_sumstats": ("._sumstats.munger", "infer_raw_sumstats"),
+    "load_sumstats": ("._sumstats.table", "load_sumstats"),
+    "load_ldscore_from_dir": ("._ldscore.source", "load_ldscore_from_dir"),
+    "LDScoreSource": ("._ldscore.source", "LDScoreSource"),
+    "LegacyLDScoreConversionResult": ("._ldscore.legacy_converter", "LegacyLDScoreConversionResult"),
+    "convert_legacy_ldscores": ("._ldscore.legacy_converter", "convert_legacy_ldscores"),
+    "RegressionDataset": ("._regression.results", "RegressionDataset"),
+    "RegressionFit": ("._regression.results", "RegressionFit"),
+    "H2Result": ("._regression.results", "H2Result"),
+    "PartitionedH2BatchResult": ("._regression.results", "PartitionedH2BatchResult"),
+    "RegressionRunner": ("._regression.runner", "RegressionRunner"),
+    "RgResultFamily": ("._regression.results", "RgResultFamily"),
+    "run_h2": ("._regression.commands", "run_h2"),
+    "run_partitioned_h2": ("._regression.commands", "run_partitioned_h2"),
+    "run_rg": ("._regression.commands", "run_rg"),
+    "QuantileH2Result": ("._regression.quantile_h2", "QuantileH2Result"),
+    "compute_quantile_h2": ("._regression.quantile_h2", "compute_quantile_h2"),
+    "compute_standardized_coefficients": ("._regression.quantile_h2", "compute_standardized_coefficients"),
+    "load_fitted_partitioned_model": ("._regression.quantile_h2", "load_fitted_partitioned_model"),
+    "run_quantile_h2": ("._regression.quantile_h2", "run_quantile_h2"),
+    "H2ScaleConversionArtifact": ("._regression.h2_scale", "H2ScaleConversionArtifact"),
+    "convert_h2_scale": ("._regression.h2_scale", "convert_h2_scale"),
+    "PlotArtifact": ("._plotting.dispatch", "PlotArtifact"),
+    "plot_result": ("._plotting.dispatch", "plot_result"),
 }
 
 
@@ -114,7 +137,7 @@ __all__ = [
     "AnnotationBuildConfig",
     "AnnotationBuilder",
     "AnnotationBundle",
-    "ChromLDScoreResult",
+    "AnnotationResult",
     "ChrPosBuildInference",
     "ConfigMismatchError",
     "GlobalConfig",
@@ -128,8 +151,6 @@ __all__ = [
     "LDScoreDirectoryWriter",
     "LDScoreOutputConfig",
     "LDScoreResult",
-    "LegacyLDScoreConverter",
-    "LegacyLDScoreConversionResult",
     "LDSCConfigError",
     "LDSCDependencyError",
     "LDSCError",
@@ -137,43 +158,34 @@ __all__ = [
     "LDSCInternalError",
     "LDSCUsageError",
     "LDSCUserError",
-    "load_ldscore_from_dir",
     "load_hm3_curated_map",
     "load_gene_ldscore_index",
     "MungeConfig",
-    "MungeRunSummary",
-    "RawSumstatsInference",
-    "ParquetR2RefPanel",
-    "R2Panel",
-    "query_r2",
+    "R2MatrixRefPanel",
+    "R2Matrix",
+    "query_r2_matrix",
     "unbiased_r2_to_pearson_r",
     "PartitionedH2DirectoryWriter",
     "PartitionedH2OutputConfig",
+    "QuantileH2DirectoryWriter",
+    "QuantileH2OutputConfig",
     "PlinkRefPanel",
-    "ReferencePanelBuildConfig",
-    "ReferencePanelBuildResult",
-    "ReferencePanelBuilder",
+    "R2MatrixBuildConfig",
+    "R2MatrixBuildResult",
+    "R2MatrixBuilder",
     "RefPanel",
     "RefPanelConfig",
     "RefPanelLoader",
     "RegressionConfig",
-    "RegressionDataset",
-    "RegressionRunner",
     "RgDirectoryWriter",
     "RgOutputConfig",
-    "RgResultFamily",
-    "SumstatsMunger",
-    "SumstatsTable",
-    "load_sumstats",
-    "convert_ldsc2_ldscores",
-    "infer_raw_sumstats",
-    "run_build_ref_panel",
+    "run_build_r2_matrix",
     "build_gene_ldscore_index",
-    "run_bed_to_annot",
+    "run_annotate",
     "run_ldscore",
     "resolve_chr_pos_table",
     "reset_global_config",
     "resolve_genome_build",
     "set_global_config",
-    "validate_config_compatibility",
+    *_LAZY_EXPORTS,
 ]

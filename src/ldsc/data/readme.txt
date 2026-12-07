@@ -1,7 +1,17 @@
-`hm3_curated_map.tsv.gz` is the packaged curated HapMap3 SNP map used by
-`ldsc.load_hm3_curated_map()` and HM3 convenience flags. It is a gzip-compressed
-TSV with full packaged columns. Public loading normalizes `CHR`, `hg19_POS`,
-`hg38_POS`, `SNP`, `A1`, and `A2` while preserving extra columns.
+Last updated on: 2026-10-27
+
+See ATTRIBUTION.txt for independently reviewed data provenance and reuse
+terms, including unresolved source records. The software GPLv3 declaration
+does not establish the licensing of third-party datasets.
+
+`hm3_curated_map.tsv.gz` is the packaged HM3 map, a curated HapMap3 SNP table
+used by `ldsc.load_hm3_curated_map()` and HM3 convenience flags. It is a gzip-compressed
+TSV with six columns: `CHR`, `hg19_POS`, `hg38_POS`, `SNP`, `A1`, `A2`.
+Positions are one-based native dbSNP build 157 placements in GRCh37 and
+GRCh38; `SNP`, `A1`, and `A2` come from the legacy LDSC `w_hm3.snplist`. Rows are
+autosomal, non-strand-ambiguous, and unique in `SNP`, `(CHR, hg19_POS)`, and
+`(CHR, hg38_POS)`. Rebuild it with the maintainer tool
+`tools/hm3/build_hm3_curated_map.py`, whose docstring lists the pinned sources.
 
 `hm3_chr_pos_reference.tsv.gz` is the compact test/inference reference. Rebuild
 it after replacing the curated map with:
@@ -10,25 +20,9 @@ python tools/hm3/build_hm3_chr_pos_reference.py --curated-map src/ldsc/data/hm3_
 
 It is built as:
 
-500 SNPs per autosome
-filtered to common SNPs with MAF >= 0.2
+up to 1,000 SNPs per autosome
 autosomes only
 non-strand-ambiguous A1/A2
 unique in both (chr, hg19_pos) and (chr, hg38_pos)
 hg19_pos != hg38_pos
-evenly spaced by position after filtering
-
-`protein_coding_genes.tsv.gz` is the packaged protein-coding gene catalog used
-to resolve LD-score query gene lists. Its hg38 source is GENCODE Human release
-49 (`gencode.v49.basic.annotation.gtf.gz`), curated by
-`resources/gene_lists/protein-coding/12-pc-gene-list.R`. The catalog has one row
-per canonical Ensembl gene ID and these columns:
-
-ensgid gene_name hg38_chr hg38_start0 hg38_end hg38_strand hg19_chr hg19_start0 hg19_end hg19_strand
-
-Coordinates are autosomal, 0-based, and half-open. `hg19_*` may be missing when
-the source gene matrix has no GRCh37 coordinate; `hg38_*` is required. The
-preparation record does not document the exact hg19 derivation, so the package
-does not claim a liftover method for those fields. Runtime provenance records
-the packaged filename, release, selected projection build, and decompressed
-catalog checksum.
+evenly spaced by hg38 position after filtering

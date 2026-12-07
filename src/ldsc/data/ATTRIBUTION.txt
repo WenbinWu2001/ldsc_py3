@@ -1,0 +1,92 @@
+Bundled reference data: attribution and reuse review
+Last updated on: 2026-10-27
+
+Scope: the eight data files shipped in ldsc/data. Software licensing and
+dataset reuse terms are assessed separately. This record grants no new
+rights in third-party datasets.
+
+1. hm3_curated_map.tsv.gz
+
+Rebuilt on 2026-10-27 by tools/hm3/build_hm3_curated_map.py, whose
+docstring records every source URL, release, checksum, and column
+derivation. The table has six columns from two sources:
+
+  SNP, A1, A2: the legacy LDSC HapMap3 list w_hm3.snplist distributed by the Alkes
+  group. The original URL
+  https://data.broadinstitute.org/alkesgroup/LDSCORE/w_hm3.snplist.bz2 no
+  longer resolves; the build used the gzipped mirror
+  https://doi.org/10.5281/zenodo.7773502 (md5
+  153ecc2bcfa740afafe656e6a384d769). The mirror's CC BY 4.0 label is its
+  uploader's and does not establish the original file's terms; the Alkes
+  group file states no data license. Its reuse terms remain unverified.
+  Credit Bulik-Sullivan et al. (2015), DOI 10.1038/ng.3211, and the
+  International HapMap 3 Consortium (2010), DOI 10.1038/nature09298.
+
+  CHR, hg19_POS, hg38_POS: native placements from NCBI dbSNP build 157
+  (released 2025-01-15; GCF_000001405.25 GRCh37.p13 and GCF_000001405.40
+  GRCh38.p14 RefSNP VCFs, refsnp-merged JSON, and NCBI assembly reports).
+  NCBI's policy (https://www.ncbi.nlm.nih.gov/home/about/policies/) states
+  that "NCBI itself places no restrictions on the use or distribution of
+  the data contained therein", while noting that original submitters may
+  claim intellectual-property rights in submitted data.
+
+The earlier nine-column table also carried TOP-LD minor-allele frequencies
+and Alkes-group genetic-map positions of unrecorded release; neither is
+bundled any longer, so their attribution questions no longer apply here.
+Do not label the complete table GPL, CC0, or public domain based solely on
+its inclusion in this software package or on the name HapMap3.
+
+2. hm3_chr_pos_reference.tsv.gz
+
+Derived here from hm3_curated_map.tsv.gz by
+tools/hm3/build_hm3_chr_pos_reference.py. The selection procedure is recorded
+in readme.txt. This subset inherits the attribution and the unverified
+w_hm3.snplist terms above; subsetting does not establish new upstream terms.
+
+3. regions/centromeres_core.hg19.bed and centromeres_core.hg38.bed
+
+Derived by tools/regions/build_region_beds.py from UCSC Genome Browser data:
+  hg19 gap track, rows with type=centromere:
+  https://api.genome.ucsc.edu/getData/track?genome=hg19;track=gap
+  hg38 centromeres track, merged to one span per chromosome:
+  https://api.genome.ucsc.edu/getData/track?genome=hg38;track=centromeres
+  https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=centromeres
+
+Credit UCSC and the source assembly/track producers; consult the track
+description for its source publications. Region bundling began 2026-06-06
+(a4f217e); the pericentromeric presets were revised 2026-06-12 (2081c40).
+The inspected UCSC data policy permits public and commercial use from
+UCSC's perspective, while noting that original data producers can impose
+additional terms. This is distinct from UCSC software licensing:
+https://genome.ucsc.edu/license/
+An exact source snapshot date was not retained in the BED headers. General
+UCSC policy was verified; a complete release-specific rights chain was not.
+
+4. regions/centromeres.hg19.bed and centromeres.hg38.bed
+
+Derived from the core intervals above, padded by +/-3 cM using the
+Alkes-group maps genetic_map_hg19_withX.txt and genetic_map_hg38_withX.txt.
+Credit the UCSC track producers and the genetic-map producers. The method
+follows the pericentromeric exclusion described in Bulik-Sullivan et al.
+(2015), DOI 10.1038/ng.3211. Source descriptions and derivation are in
+tools/regions/build_region_beds.py and
+docs/reference/formats/region-exclusion-presets.md, "Source of the coordinates".
+
+The genetic maps themselves are not bundled. Their exact release, original
+download URL, and data-specific redistribution terms are not recorded in
+this repository. The Alkes-group label alone is insufficient to establish
+them. Verification of terms for these derived intervals remains open; a
+license for map-processing software would not settle data reuse terms.
+
+5. regions/mhc.hg19.bed and mhc.hg38.bed
+
+Project-maintained constants: chromosome 6, BED interval [25000000,35000000)
+for each build. These files are generated from MHC constants in
+tools/regions/build_region_beds.py, rather than a bundled external interval
+table. The broad build-consistent presets were recorded in 15d6eea
+(2026-06-12). Their BED headers and the region-presets document preserve
+the scientific convention and coordinate basis.
+
+Completion requires original HM3 curation records and exact genetic-map
+sources/releases/terms. Ask the maintainer, Wenbin Wu (drkwu999@gmail.com),
+to record those sources before treating resource licensing as fully verified.

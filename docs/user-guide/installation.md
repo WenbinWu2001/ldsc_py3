@@ -2,11 +2,11 @@
 
 Last updated on: 2026-12-07
 
-LDSC3 is installed from its Git repository into a conda environment or a Python virtual environment, as an editable package so that source updates take effect immediately.
-Choose the stable `main` branch for routine use, or the `restructure` branch for the current development version.
+LDSC3 is installed from the `main` branch of its Git repository into a conda environment or a Python virtual environment, as an editable package so that source updates take effect immediately.
+`main` holds the released version, and this documentation describes it.
 Name the branch when you clone: a plain `git clone` checks out whichever branch the repository currently sets as its default.
 
-## Stable version
+## Install with conda
 
 Clone the `main` branch into a directory `ldsc3`:
 
@@ -44,31 +44,6 @@ conda env update -f environment.yml --prune
 python -m pip install -e ".[dev]"
 ```
 
-## Development version
-
-Clone the `restructure` branch into a directory `ldsc3-dev`:
-
-```bash
-git clone --branch restructure https://github.com/WenbinWu2001/ldsc_py3.git ldsc3-dev
-cd ldsc3-dev
-```
-
-Create a separate development environment and install the package with development extras:
-
-```bash
-conda env create -f environment.yml -n ldsc3-dev
-conda activate ldsc3-dev
-python -m pip install -e ".[dev]"
-```
-
-Activate it in later sessions with `conda activate ldsc3-dev`.
-To update, run `git pull origin restructure` in `ldsc3-dev`, and if `environment.yml` or the dependencies changed, run:
-
-```bash
-conda env update -f environment.yml -n ldsc3-dev --prune
-python -m pip install -e ".[dev]"
-```
-
 ## Without conda
 
 Without conda, install LDSC3 into a virtual environment made by Python's built-in `venv` module.
@@ -84,7 +59,7 @@ python3 --version
 If `python3` is another version, call an installed interpreter of a supported version by name, such as `python3.12`, in the `venv` command below.
 On Debian and Ubuntu, `venv` is a separate system package (for example `python3.12-venv`); if `python3 -m venv` reports that `ensurepip` is not available, install that package or ask your system administrator.
 
-Clone the branch you want, create and activate the environment, and install the package with development extras:
+Clone the `main` branch, create and activate the environment, and install the package with development extras:
 
 ```bash
 git clone --branch main https://github.com/WenbinWu2001/ldsc_py3.git ldsc3
@@ -95,7 +70,6 @@ python -m pip install -e ".[dev]"
 ```
 
 The environment lives outside the clone, in `~/.venvs/ldsc3`, so that it does not appear as an untracked directory in `git status`.
-For the development version, clone with `--branch restructure` into `ldsc3-dev` and create a separate environment such as `~/.venvs/ldsc3-dev`.
 
 Activate the environment before running LDSC3 commands or scripts in later sessions:
 

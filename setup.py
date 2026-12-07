@@ -54,7 +54,7 @@ setup(
         "Documentation": "https://wenbinwu2001.github.io/ldsc_py3/",
         "Source": "https://github.com/WenbinWu2001/ldsc_py3",
         "Issues": "https://github.com/WenbinWu2001/ldsc_py3/issues",
-        "License": "https://github.com/WenbinWu2001/ldsc_py3/blob/restructure/LICENSE",
+        "License": "https://github.com/WenbinWu2001/ldsc_py3/blob/main/LICENSE",
     },
     # Upstream declares GPLv3 without an explicit only/or-later grant; see NOTICE.
     license="GPLv3",

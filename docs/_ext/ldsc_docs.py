@@ -28,9 +28,9 @@ REPO_ROOT = DOCS_ROOT.parent
 GITHUB_REPO = "https://github.com/WenbinWu2001/ldsc_py3"
 
 
-# Source links follow the published branch; line anchors may drift from the
-# text until the site is rebuilt.
-SOURCE_REF = "restructure"
+# Source links follow the published branch, main, which users install; line
+# anchors may drift from the text until the site is rebuilt.
+SOURCE_REF = "main"
 
 
 def github_slug(title: str) -> str:

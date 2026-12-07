@@ -1,6 +1,6 @@
 # Guided tutorial
 
-Last updated on: 2026-11-09
+Last updated on: 2026-12-07
 
 This tutorial runs one complete analysis with LDSC3, from raw summary statistics to SNP heritability, genetic correlation and partitioned heritability.
 It follows the main path only; each section links to the workflow page that covers the options, outputs and caveats in full.
@@ -19,10 +19,10 @@ Analysis 3 computes its own LD scores with baseline and query annotations.
 
 ## Before you begin
 
-Install the development version as described in [installation](installation.md#development-version), then activate the environment:
+Install LDSC3 as described in [installation](installation.md), then activate the environment:
 
 ```bash
-conda activate ldsc3-dev
+conda activate ldsc3
 ```
 
 The example studies the trait `mdd2025`, with `scz2022` and `adhd2019` added for genetic correlation.

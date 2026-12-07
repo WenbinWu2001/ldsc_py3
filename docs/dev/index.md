@@ -1,13 +1,24 @@
 # Developer Guide
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 This guide is for contributors to LDSC3.
 The working rules for any change, including design confirmation, testing and documentation, are in [`AGENTS.md`](../../AGENTS.md) at the repository root.
 
 ## Set up and test
 
-Use the editable development installation from [installation](../user-guide/installation.md#development-version) and run the tests from the repository root:
+Contributors work on the `restructure` branch; `main` receives it only at a [release](release.md).
+Clone `restructure` and install it as an editable package with the development extras, in an environment separate from any installation of `main`:
+
+```bash
+git clone --branch restructure https://github.com/WenbinWu2001/ldsc_py3.git ldsc3-dev
+cd ldsc3-dev
+conda env create -f environment.yml -n ldsc3-dev
+conda activate ldsc3-dev
+python -m pip install -e ".[dev]"
+```
+
+Run the tests from the repository root:
 
 ```bash
 pytest
@@ -28,14 +39,14 @@ sphinx-build -W --keep-going -b html docs docs/_build/html
 ```
 
 Open `docs/_build/html/index.html` to read the result; `-W` turns every warning, such as a broken link or anchor, into a failure.
-The [`Documentation` workflow](../../.github/workflows/docs.yml) runs the same build on every push and pull request and publishes the site to GitHub Pages from `restructure`.
+The [`Documentation` workflow](../../.github/workflows/docs.yml) runs the same build on every push to `main` or `restructure` and on every pull request, and publishes the site to GitHub Pages from `main`, so the published site changes only at a release.
 
 - **Pages and navigation.** Each section `index.md` ends with hidden `toctree` blocks that set the site navigation; a new page must be added to one of them.
   `exclude_patterns` in [`docs/conf.py`](../conf.py) keeps contributor-only pages, such as the glossary and the writing guidelines, out of the site.
 - **Generated reference pages.** The option lists in the [command-line reference](../reference/cli.md) come from the parsers, and the [Python API reference](../reference/python-api.md) generates one page per exported name from its docstring.
   A newly exported name must be added to one of the `autosummary` lists there; `tests/package/test_docs_api_reference.py` fails until it is.
 - **Links.** Pages keep relative links that work on GitHub.
-  During the build, [`docs/_ext/ldsc_docs.py`](../_ext/ldsc_docs.py) points links to files that are not site pages (package source, tests, excluded pages) at the `restructure` branch on GitHub, and gives headings the anchors GitHub gives them.
+  During the build, [`docs/_ext/ldsc_docs.py`](../_ext/ldsc_docs.py) points links to files that are not site pages (package source, tests, excluded pages) at the `main` branch on GitHub, and gives headings the anchors GitHub gives them.
 
 ## Where to start
 

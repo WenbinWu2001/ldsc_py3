@@ -115,7 +115,7 @@ Defaults used by this command:
 A completed or handled failed run removes them; an interrupted run can leave them behind.
 Start with `--workers 1`, and lower `--query-batch-size` from its default of 100 to reduce the active query workspace; `ldscore` repeats the reference-panel pass for every query batch.
 
-To test many gene-list batches against one fixed baseline, PLINK reference panel and gene coordinate catalog, a [gene LD-score index](gene-ldscore-index.md) can replace this step.
+When every gene list draws its genes from one fixed gene coordinate catalog, such as all protein-coding genes, a [gene LD-score index](gene-ldscore-index.md) built once for that catalog, baseline and PLINK reference panel replaces this step with a much faster run that skips the PLINK genotypes.
 
 #### Check the gene-list diagnostics
 

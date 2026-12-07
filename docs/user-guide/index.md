@@ -40,7 +40,7 @@ These pages cover two precomputed alternatives for special uses:
 | Task | Page |
 | --- | --- |
 | Look up LD between SNP pairs, or reuse stored pairwise R² instead of PLINK genotypes | [R² matrices](workflows/r2-matrices.md) |
-| Score many gene-list batches against one fixed baseline, PLINK reference panel and gene coordinate catalog | [Gene LD-score index](workflows/gene-ldscore-index.md) |
+| Score gene lists drawn from one fixed gene coordinate catalog, such as all protein-coding genes, faster than from PLINK genotypes | [Gene LD-score index](workflows/gene-ldscore-index.md) |
 
 ## Concepts
 

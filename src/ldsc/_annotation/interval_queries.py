@@ -15,7 +15,7 @@ from .interval_projection import ChromosomeProjector
 from .storage import ColumnStore
 from .._runtime.scratch import FrameSpool, ScratchWorkspace
 from .._core.regions import iter_bed_rows
-from .._core.chromosomes import normalize_chromosome
+from .._core.chromosomes import AUTOSOMES, normalize_chromosome
 from .semantics import require_unique_annotation_names
 from .query_outcomes import QueryAnnotationStatus, gene_query_statuses
 from ..errors import LDSCInputError
@@ -25,13 +25,19 @@ from .._runtime.preflight import InputGate
 
 @dataclass
 class BedQuerySource:
-    """One BED source represented by chromosome interval spool descriptors."""
+    """One BED source represented by chromosome interval spool descriptors.
+
+    ``n_non_autosomal_lines`` is ``None`` unless the source was prepared
+    with ``autosomes_only``; it then counts the valid lines on chromosomes
+    X, Y, M or MT, which were skipped, and ``shards`` holds autosomes only.
+    """
 
     query: str
     source: str
     shards: dict[str, FrameSpool]
     failure_reason: str = ''
     details: str | None = None
+    n_non_autosomal_lines: int | None = None
 
     @property
     def n_intervals(self):
@@ -49,12 +55,19 @@ def bed_query_name(path) -> str:
 
 
 @report_phase(LOGGER, 'validation/staging', 'BED interval content')
-def prepare_bed_queries(paths, workspace, *, chunk_rows=4096):
-    """Parse each BED stream once, preserving header and line validation."""
+def prepare_bed_queries(paths, workspace, *, autosomes_only=False, chunk_rows=4096):
+    """Parse each BED stream once, preserving header and line validation.
+
+    Every line is validated. With ``autosomes_only``, as in ``ldscore``,
+    whose query annotations cover autosomes 1-22 only, lines on other
+    chromosomes are counted in ``BedQuerySource.n_non_autosomal_lines``
+    instead of being spooled; those intervals overlap no reference SNP, so
+    skipping them changes no LD score.
+    """
     sources = []
     for ordinal, path in enumerate(map(Path, paths)):
         advance(0, object=f'{ordinal + 1}/{len(paths)} {path}')
-        shards, chunk = {}, []
+        shards, chunk, outside = {}, [], 0
         def append(rows):
             advance(len(rows), object=str(path))
             frame = pd.DataFrame(rows, columns=['chrom', 'start', 'end'])
@@ -66,7 +79,11 @@ def prepare_bed_queries(paths, workspace, *, chunk_rows=4096):
         try:
             with opener(path, 'rt') as stream:
                 for row in iter_bed_rows(stream, str(path)):
-                    chunk.append((normalize_chromosome(row.chrom), row.start, row.end))
+                    chrom = normalize_chromosome(row.chrom)
+                    if autosomes_only and chrom not in AUTOSOMES:
+                        outside += 1
+                        continue
+                    chunk.append((chrom, row.start, row.end))
                     if len(chunk) == chunk_rows:
                         append(chunk)
                         chunk = []
@@ -77,8 +94,9 @@ def prepare_bed_queries(paths, workspace, *, chunk_rows=4096):
         except (OSError, UnicodeError, EOFError) as exc:
             failure, details = 'unreadable_source', str(exc).replace(str(path), path.name)
         if failure:
-            shards = {}
-        sources.append(BedQuerySource(bed_query_name(path), path.name, shards, failure, details))
+            shards, outside = {}, 0
+        sources.append(BedQuerySource(bed_query_name(path), path.name, shards, failure, details,
+                                      outside if autosomes_only else None))
     return sources
 
 
@@ -111,7 +129,15 @@ def query_source_statuses(bed_sources=(), gene_batch=None):
     """Resolve ordered source statuses before materializing SNP annotations."""
     if gene_batch is not None:
         return gene_query_statuses(gene_batch)
-    return tuple(QueryAnnotationStatus(source.query, source.source, 'bed', 'ok' if source.n_intervals else 'skipped', source.failure_reason or ('' if source.n_intervals else 'empty_input'), details=source.details or (None if source.n_intervals else 'BED source contains no intervals')) for source in bed_sources)
+    return tuple(QueryAnnotationStatus(source.query, source.source, 'bed', 'ok' if source.n_intervals else 'skipped', source.failure_reason or ('' if source.n_intervals else 'empty_input'), details=source.details or (None if source.n_intervals else _empty_bed_details(source)), n_non_autosomal_lines=source.n_non_autosomal_lines) for source in bed_sources)
+
+
+def _empty_bed_details(source):
+    """Explain an empty BED query, naming skipped lines outside autosomes 1-22 when there were any."""
+    if not source.n_non_autosomal_lines:
+        return 'BED source contains no intervals'
+    return (f'BED source contains no intervals on autosomes 1-22; {source.n_non_autosomal_lines} line(s) '
+            'on chromosomes outside autosomes 1-22 were skipped')
 
 
 @dataclass(frozen=True)

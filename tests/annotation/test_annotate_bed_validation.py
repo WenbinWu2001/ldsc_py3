@@ -117,3 +117,62 @@ def test_ldscore_cli_names_skipped_bed_queries(tmp_path, capsys):
     notice = capsys.readouterr().err
     assert '1 of 2 BED query annotation(s) were skipped and are omitted from LD-score outputs' in notice
     assert 'empty=empty_input' in notice
+
+
+OUTSIDE_AUTOSOMES = 'chrX\t100\t200\nX\t300\t400\nchrY\t1\t10\nchrM\t1\t10\nMT\t1\t10\n'
+
+
+def read_status(output):
+    return pd.read_csv(output / 'diagnostics/query_annotation_status.tsv', sep='\t', keep_default_na=False)
+
+
+def test_ldscore_skips_and_counts_bed_lines_outside_autosomes(tmp_path, capsys):
+    bim = read_bim(PLINK)
+    baseline = tmp_path / 'baseline.22.annot'
+    bim.assign(base=1)[['CHR', 'POS', 'SNP', 'CM', 'base']].to_csv(baseline, sep='\t', index=False)
+    interval = f'chr22\t{bim.POS.iloc[0] - 1}\t{bim.POS.iloc[15]}\n'
+    clean, mixed, outside = tmp_path / 'clean.bed', tmp_path / 'mixed.bed', tmp_path / 'outside.bed'
+    clean.write_text(interval)
+    mixed.write_text(interval + OUTSIDE_AUTOSOMES)
+    outside.write_text('chrX\t100\t200\n')
+    regression_snps = tmp_path / 'regression_snps.tsv'  # Fixture IDs are not packaged HM3 rsIDs.
+    bim[['SNP']].to_csv(regression_snps, sep='\t', index=False)
+    output = tmp_path / 'ld'
+    cli.main(['ldscore', '--baseline-annot-sources', str(baseline),
+              '--query-annot-bed-sources', f'{clean},{mixed},{outside}',
+              '--plink-prefix', str(PLINK), '--snp-identifier', 'rsid', '--ld-wind-snps', '10',
+              '--regr-snps-file', str(regression_snps), '--regr-snps-exclude-regions', 'none',
+              '--output-dir', str(output)])
+
+    status = read_status(output)
+    assert status[['query', 'status', 'reason', 'n_non_autosomal_lines']].values.tolist() == [
+        ['clean', 'ok', '', 0], ['mixed', 'ok', '', 5], ['outside', 'skipped', 'empty_input', 1]]
+    assert 'outside autosomes 1-22' in status.loc[2, 'details']
+    # Lines outside autosomes 1-22 overlap no reference SNP, so they leave the query LD scores unchanged.
+    query = pd.read_parquet(output / 'ldscore.query.parquet')
+    assert query['mixed'].tolist() == query['clean'].tolist()
+    assert query['clean'].gt(0).any()
+
+    notice = capsys.readouterr().err
+    assert ('WARNING: 6 BED line(s) on chromosomes outside autosomes 1-22 were skipped '
+            'in 2 of 3 BED query annotation(s): mixed (5), outside (1).') in notice
+    assert 'n_non_autosomal_lines' in notice
+    assert not (output / 'diagnostics' / 'input_issues.tsv').exists()
+
+
+def test_annotate_keeps_bed_lines_outside_autosomes(tmp_path, capsys):
+    # An annotate grid may hold chrX rows, so annotate keeps those lines and records no count.
+    baseline, _, bed, _ = inputs(tmp_path)
+    frame = pd.read_csv(baseline[0], sep='\t')
+    frame.loc[len(frame)] = ['X', 'x1', 150, 1]
+    frame.to_csv(baseline[0], sep='\t', index=False)
+    mixed = tmp_path / 'mixed.bed'
+    mixed.write_text(bed.read_text() + OUTSIDE_AUTOSOMES)
+    output = tmp_path / 'out'
+    cli.main(['annotate', '--ref-snp-annot-sources', str(baseline[0]), '--snp-identifier', 'rsid',
+              '--query-annot-bed-sources', f'{bed},{mixed}', '--output-dir', str(output)])
+    status = read_status(output)
+    assert status[['query', 'status', 'n_non_autosomal_lines']].values.tolist() == [
+        ['pathway', 'ok', ''], ['mixed', 'ok', '']]
+    assert status.loc[1, 'n_annotation_snps'] == status.loc[0, 'n_annotation_snps'] + 1
+    assert 'outside autosomes' not in capsys.readouterr().err

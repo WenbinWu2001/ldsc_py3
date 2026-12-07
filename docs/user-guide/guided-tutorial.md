@@ -255,7 +255,7 @@ chr1	3400000	3420000
 chr2	500000	620000
 ```
 
-Keep only autosomes 1–22: `ldscore` stops with an error on lines for other chromosomes, such as `chrX`.
+Lines on chromosomes X, Y, M and MT, such as `chrX`, are skipped and counted, because LD scores use autosomes 1–22 only.
 See [BED intervals](../reference/formats/bed-intervals.md) for the full format.
 
 Put the query BED files in one directory and select them with a quoted glob:

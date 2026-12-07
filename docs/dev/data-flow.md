@@ -1,6 +1,6 @@
 # Data Flow
 
-Last updated on: 2026-12-01
+Last updated on: 2026-12-07
 
 Examples below use the munged file names written without a trait label (`sumstats.parquet`, `sumstats.gz`); naming rules are in [artifact metadata](../reference/formats/artifact-metadata.md).
 
@@ -350,7 +350,7 @@ flowchart LR
 | annotation overlap matrix | `row_annotation col_annotation overlap_all_snps overlap_common_snps`<br/>`base enhancer_A 9000 7500` | `ldscore.overlap.parquet` inside `output_dir`; long-form `AᵀA` baseline-rows block + query self-overlaps; consumed by `partitioned-h2` |
 | metadata | JSON metadata with files, columns, counts, chromosomes, config, row counts, and row-group metadata | `metadata.json` inside `output_dir`; consumed by downstream regression |
 | workflow log | plain-text lifecycle and package records | `diagnostics/ldscore.log` inside `output_dir`; not included in `LDScoreResult.output_paths` |
-| query status | `query source input_type status reason n_annotation_snps details` | `diagnostics/query_annotation_status.tsv`; written for BED/gene-list runs, including skipped inputs |
+| query status | `query source input_type status reason n_annotation_snps n_non_autosomal_lines details` | `diagnostics/query_annotation_status.tsv`; written for BED/gene-list runs, including skipped inputs |
 | gene-list audit | every nonblank query/control row and its disposition | `diagnostics/gene_list_audit.tsv.gz` |
 | gene-list source summary | submitted/resolved/rejected/support counts for every source | `diagnostics/gene_list_resolution_summary.tsv` |
 | gene coordinate catalog issues | one row per catalog defect with its catalog line, field, reason, observed value, and repair | `diagnostics/gene_catalog_issues.tsv`; written for direct gene-list runs whose catalog has defects, with every defect when a structurally invalid catalog stops the run before any LD score is computed |

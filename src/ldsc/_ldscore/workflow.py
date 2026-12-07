@@ -92,7 +92,8 @@ from ..errors import (
 )
 from .._annotation.query_outcomes import (
     gene_query_statuses, gene_viability_errors, all_query_annotations_skipped_message,
-    bed_query_notice, gene_gate_b_notice, log_notices, print_notices, resolved_only_notice,
+    bed_query_notice, gene_gate_b_notice, log_notices, non_autosomal_bed_notice, print_notices,
+    resolved_only_notice,
 )
 from .._genome.build_policy import GenomeBuildCheck
 from .._annotation.gene_lists import GeneCatalog, GeneCatalogValidationError
@@ -1217,7 +1218,8 @@ def _query_notices(result) -> list[str | None]:
     """Return a run's gene-list and BED query notices in console order, ``None`` where one does not apply."""
     return [gene_gate_b_notice(result.query_statuses, result.gene_list_batch, command="ldscore"),
             resolved_only_notice(result.gene_list_batch),
-            bed_query_notice(result.query_statuses, command="ldscore")]
+            bed_query_notice(result.query_statuses, command="ldscore"),
+            non_autosomal_bed_notice(result.query_statuses)]
 
 
 def _emit_reference_snp_notices(output_paths: dict) -> None:

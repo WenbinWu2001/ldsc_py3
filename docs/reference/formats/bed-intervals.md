@@ -1,6 +1,6 @@
 # BED Input Format
 
-Last updated on: 2026-11-03
+Last updated on: 2026-12-07
 
 Gene-list queries use the same interval projection and padding semantics after
 resolution; see [gene-lists.md](gene-lists.md).
@@ -29,7 +29,7 @@ The first three fields are required:
 
 | Field | Meaning | Requirement |
 | --- | --- | --- |
-| `chrom` | Chromosome label | Accepted with or without `chr` prefix, for example `1`, `chr1`, `X`, or `chrX`. |
+| `chrom` | Chromosome label | 1–22, X, Y, M or MT, with or without `chr` prefix, for example `1`, `chr1`, `X`, or `chrX`. `ldscore` skips lines on X, Y, M and MT; see [lines on chromosomes X, Y, M and MT](#lines-on-chromosomes-x-y-m-and-mt). |
 | `start` | Interval start | Integer, 0-based, inclusive. |
 | `end` | Interval end | Integer, 0-based, exclusive. Must be greater than `start`. |
 
@@ -39,6 +39,16 @@ the SNP overlaps an interval when `start <= p - 1 < end`.
 
 Extra columns are allowed.
 LDSC3 uses only interval membership and ignores extra BED columns during annotation projection.
+
+## Lines on chromosomes X, Y, M and MT
+
+`ldscore`, from the command line or Python, validates every BED line and then skips the lines on chromosomes X, Y, M and MT instead of stopping.
+LD scores and the regression use autosomes 1–22 only, so these intervals overlap no reference SNP, and skipping them gives the same LD scores as deleting the lines.
+Each query's number of skipped lines is in the `n_non_autosomal_lines` column of `diagnostics/query_annotation_status.tsv`, and a successful command-line run prints one `WARNING` that names the affected queries.
+A BED file whose lines are all on these chromosomes has no intervals left, so its query is skipped with reason `empty_input`.
+Lines on other contigs, such as `chrUn_gl000220` or `chr6_ssto_hap7`, are not skipped: they fail as malformed input, because an unrecognized chromosome label can mean that the file is not BED.
+
+`annotate` and `AnnotationBuilder` keep these lines, because an annotation SNP grid can hold rows on X, Y, M or MT and the intervals mark them; their `n_non_autosomal_lines` is blank.
 
 ## Skipped Lines
 

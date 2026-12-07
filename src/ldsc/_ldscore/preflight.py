@@ -12,7 +12,7 @@ import logging
 
 import pandas as pd
 
-from .._core.chromosomes import AUTOSOMES, chrom_sort_key
+from .._core.chromosomes import AUTOSOMES
 from ..errors import LDSCInputError, LDSCUserError
 from .._runtime.input_issues import INPUT_ISSUE_COLUMNS, input_issue
 from .._runtime.paths import split_cli_path_tokens
@@ -35,10 +35,6 @@ SCOPE_REPAIR = (
     "directory paths do not expand patterns."
 )
 DIRECT_SCOPE_REPAIR = "Supply valid, matching baseline/reference artifacts for the declared scope. " + SCOPE_REPAIR
-NON_AUTOSOMAL_BED_REPAIR = (
-    "Remove the BED lines on chromosomes outside autosomes 1-22 and rerun; LD scores for query annotations "
-    "use autosomes 1-22 only, and the remaining intervals are used as given."
-)
 
 
 @dataclass(frozen=True)
@@ -134,21 +130,6 @@ def inspect_direct_inputs(annotation_config, *, bed_sources, reference_inputs, a
     issues = list(annotation_issues)
     declarations = []
 
-    def bed_query(source, line_counts):
-        """Add a BED file's autosomes to the query scope; report its other lines as one issue."""
-        outside = {chrom: count for chrom, count in line_counts.items() if chrom not in AUTOSOMES}
-        if outside:
-            labels = sorted(outside, key=chrom_sort_key)
-            total = sum(outside.values())
-            issues.append(input_issue(
-                "query", source, ",".join(labels), "non_autosomal_chromosomes",
-                f"{total} line{'s' if total != 1 else ''} on chromosomes outside autosomes 1-22: "
-                + ", ".join(f"{chrom} ({outside[chrom]})" for chrom in labels)
-                + ". Remove these lines from the BED file and rerun",
-                repair=NON_AUTOSOMAL_BED_REPAIR,
-            ))
-        query_sets.append((source, {chrom for chrom in line_counts if chrom in AUTOSOMES}))
-
     sets = {"baseline": set(), "reference": set()}
     query_sets = []
     declarations.extend(split_cli_path_tokens(annotation_config.baseline_annot_sources))
@@ -162,7 +143,8 @@ def inspect_direct_inputs(annotation_config, *, bed_sources, reference_inputs, a
             issues.append(input_issue('query', source.source, '', 'invalid_required_input', source.details,
                                       repair=DIRECT_SCOPE_REPAIR))
         else:
-            bed_query(source.source, {chrom: spool.n_rows for chrom, spool in source.shards.items()})
+            # Prepared with autosomes_only: lines outside autosomes 1-22 were counted and skipped.
+            query_sets.append((source.source, set(source.shards)))
 
     issues.extend(reference_inputs.issues.to_dict('records'))
     declarations.extend(reference_inputs.scope['declarations'])

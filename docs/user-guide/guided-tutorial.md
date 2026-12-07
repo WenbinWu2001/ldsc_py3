@@ -60,7 +60,7 @@ Every input you combine must use the same SNP identifier mode and genome build; 
 A few conventions apply to every command:
 
 - Quote path tokens such as globs and `@` chromosome suites so the shell passes them to LDSC3 unchanged; see [input paths](../reference/input-paths.md#pattern-support-in-command-help).
-- Each command creates its `--output-dir` if needed; `--overwrite` allows it to replace the outputs of an earlier run.
+- Each command creates its `--output-dir` if needed and refuses to write into a directory that already holds that command's outputs, including the log of a failed run; to rerun a step into the same directory, add `--overwrite`, which replaces that command's earlier outputs there.
 - Each command writes its log under `diagnostics/` in its output directory.
 - By default, the regression SNPs are the HM3 map without the MHC and centromere regions, and munging keeps only HM3 SNPs; see [reference and regression SNPs](../reference/ldscore-snp-universes.md).
 
@@ -85,8 +85,7 @@ for i in "${!TRAIT_NAMES[@]}"; do
     --output-genome-build "hg19" \
     --raw-sumstats-file "${RAW_SUMSTATS_FILES[$i]}" \
     --trait-name "${TRAIT_NAMES[$i]}" \
-    --output-dir "${OUTPUT_ROOT}/sumstats_processed/${TRAIT_NAMES[$i]}" \
-    --overwrite
+    --output-dir "${OUTPUT_ROOT}/sumstats_processed/${TRAIT_NAMES[$i]}"
 done
 ```
 
@@ -123,8 +122,7 @@ ldsc ldscore \
   --genome-build hg19 \
   --plink-prefix "${PLINK_PREFIX}" \
   --ld-wind-cm 1.0 \
-  --output-dir "${LDSCORE_DIR}" \
-  --overwrite
+  --output-dir "${LDSCORE_DIR}"
 ```
 
 Without annotations, `ldscore` computes LD scores for one all-ones annotation named `base`.
@@ -149,8 +147,7 @@ H2_OUTPUT_DIR="${OUTPUT_ROOT}/h2/${TRAIT_NAME}"
 ldsc h2 \
   --sumstats-file "${OUTPUT_ROOT}/sumstats_processed/${TRAIT_NAME}/${TRAIT_NAME}.parquet" \
   --ldscore-dir "${LDSCORE_DIR}" \
-  --output-dir "${H2_OUTPUT_DIR}" \
-  --overwrite
+  --output-dir "${H2_OUTPUT_DIR}"
 ```
 
 ```text
@@ -198,8 +195,7 @@ ldsc rg \
     "${OUTPUT_ROOT}/sumstats_processed/scz2022/scz2022.parquet" \
     "${OUTPUT_ROOT}/sumstats_processed/adhd2019/adhd2019.parquet" \
   --ldscore-dir "${LDSCORE_DIR}" \
-  --output-dir "${RG_OUTPUT_DIR}" \
-  --overwrite
+  --output-dir "${RG_OUTPUT_DIR}"
 ```
 
 `rg` fits every pair of the listed traits.
@@ -273,8 +269,7 @@ ldsc ldscore \
   --query-annot-bed-sources "${QUERY_BED_SOURCES}" \
   --plink-prefix "${PLINK_PREFIX}" \
   --ld-wind-cm 1.0 \
-  --output-dir "${PARTITIONED_LDSCORE_DIR}" \
-  --overwrite
+  --output-dir "${PARTITIONED_LDSCORE_DIR}"
 ```
 
 These LD scores can be reused for any trait.
@@ -311,8 +306,7 @@ ldsc ldscore \
   --padding-bp 100000 \
   --plink-prefix "${PLINK_PREFIX}" \
   --ld-wind-cm 1.0 \
-  --output-dir "${PARTITIONED_LDSCORE_DIR}" \
-  --overwrite
+  --output-dir "${PARTITIONED_LDSCORE_DIR}"
 ```
 
 The gene coordinate file must use the same genome build as the other inputs, and `--padding-bp 100000` adds 100 kb on each side of every gene.
@@ -327,8 +321,7 @@ PARTITIONED_H2_OUTPUT_DIR="${OUTPUT_ROOT}/partitioned-h2/${TRAIT_NAME}"
 ldsc partitioned-h2 \
   --sumstats-file "${OUTPUT_ROOT}/sumstats_processed/${TRAIT_NAME}/${TRAIT_NAME}.parquet" \
   --ldscore-dir "${PARTITIONED_LDSCORE_DIR}" \
-  --output-dir "${PARTITIONED_H2_OUTPUT_DIR}" \
-  --overwrite
+  --output-dir "${PARTITIONED_H2_OUTPUT_DIR}"
 ```
 
 ```text

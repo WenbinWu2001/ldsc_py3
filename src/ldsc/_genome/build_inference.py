@@ -31,7 +31,12 @@ from ..errors import LDSCInputError, LDSCUsageError
 
 
 AUTO_GENOME_BUILD = "auto"
-DOMINANCE_THRESHOLD = 0.99
+# In a dense input (a full imputed GWAS or the 1000 Genomes EUR panel), about 1% of
+# the informative positions are other variants that happen to sit one base below a
+# SNP of the packaged reference table or at its other-build position. Measured
+# support for the true hypothesis on such chromosomes was 98.0-99.8%, so 99%
+# rejected correct inputs.
+DOMINANCE_THRESHOLD = 0.98
 MIN_INSPECTED_REFERENCE_SNPS = 200
 REFERENCE_RESOURCE_PATH = "data/hm3_chr_pos_reference.tsv.gz"
 _GENOME_BUILD_TROUBLESHOOTING = (

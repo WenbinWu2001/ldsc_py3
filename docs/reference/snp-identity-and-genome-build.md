@@ -16,7 +16,7 @@ It does not accept batches, globs, chromosome-suite expansion, build overrides, 
 No new Python API is exported.
 
 Concrete metadata or build-specific position columns establish a declared build, using the existing build aliases.
-Otherwise, the build is inferred from the recognizable SNP coordinates of every relevant file/chromosome: every row is examined, and the rows at positions of the packaged inference reference must meet the existing HM3 criteria of at least 200 informative matches and at least 99% support.
+Otherwise, the build is inferred from the recognizable SNP coordinates of every relevant file/chromosome: every row is examined, and the rows at positions of the packaged inference reference must meet the HM3 criteria of at least 200 informative matches and at least 98% support.
 The inferred output includes the input coordinate basis; no coordinates are changed.
 Declared metadata is not independently verified.
 The helper reports the artifact's own coordinates rather than substituting an upstream source build.
@@ -84,7 +84,11 @@ Repair the inputs by supplying matching coordinates, correcting erroneous metada
 For inputs that require coordinate inference, examine every row of every relevant file/chromosome.
 Coordinate columns are streamed; a row is kept only at a position that a SNP of the packaged inference reference takes on its chromosome under one of the four hypotheses below, and each position is kept once.
 Memory is therefore bounded by the packaged inference reference (at most 4,000 positions per autosome), and inference on the kept rows equals inference on every row.
-The current criteria require at least 200 uniquely informative packaged HM3 matches and at least 99% support for the winning build/coordinate-basis hypothesis.
+The current criteria require at least 200 uniquely informative packaged HM3 matches and at least 98% support for the winning build/coordinate-basis hypothesis.
+The support threshold leaves room for chance coordinate coincidences: in a dense input, other variants sit one base below some packaged positions or at their other-build positions.
+Measured on 2026-12-07 against `hm3_chr_pos_reference.tsv.gz`, per-chromosome support for the true hypothesis was 98.4% to 99.8% for three full imputed GWAS files (PGC schizophrenia 2022, ADHD 2019 and major depression 2025) and 98.0% to 99.5% for the 1000 Genomes EUR Phase 3 panel, whose chromosome 12 is the lowest at 98.0%.
+The previous 99% threshold rejected 6 to 8 chromosomes of each GWAS file and 15 of the 22 panel chromosomes.
+An input denser than these, such as an unfiltered sequencing call set, can fall below 98%; declare its build explicitly after confirming it.
 See `MIN_INSPECTED_REFERENCE_SNPS` and `DOMINANCE_THRESHOLD` in [_genome/build_inference.py](../../src/ldsc/_genome/build_inference.py).
 Successful inference for one input must not stop evidence collection for the remaining inputs or shards.
 Only rows at those positions count as evidence, so a mixture confined to rows away from them escapes detection.

@@ -6,7 +6,7 @@ Use gene-list mode to turn pathway, expression, proteomic, GO or other gene list
 LDSC3 resolves each gene list against one gene coordinate catalog, marks the SNPs inside the listed genes' intervals, and writes an ordinary, self-contained LD-score directory that `partitioned-h2` reads.
 
 This page computes the LD scores directly from baseline annotations and a PLINK reference panel, and every general `ldscore` option and output is described in [Calculate LD scores](ld-scores.md).
-To test many gene-list batches against one fixed setup, you can instead build a [gene LD-score index](gene-ldscore-index.md) once.
+When every gene list draws its genes from one fixed gene coordinate catalog, such as all protein-coding genes, a [gene LD-score index](gene-ldscore-index.md) built once for that catalog, baseline and PLINK reference panel gives much faster runs that skip the PLINK genotypes.
 
 ## Gene lists and coordinate authority
 

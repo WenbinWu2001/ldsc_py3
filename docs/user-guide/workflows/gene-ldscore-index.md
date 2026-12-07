@@ -4,6 +4,7 @@ Last updated on: 2026-12-07
 
 A gene LD-score index moves the expensive reference-panel calculation for one baseline, one PLINK reference panel and one gene coordinate catalog into a one-time build.
 Later gene-list runs, in indexed mode, assemble exact LD scores from the stored index without rereading the PLINK genotypes or the baseline annotations.
+It suits analyses whose gene lists all draw their genes from one fixed gene coordinate catalog, such as all protein-coding genes: on the Longleaf cluster, indexed scoring of 1,000 gene lists took about 8 minutes on one worker, whereas direct scoring of 500 gene lists from the PLINK reference panel took 3.2 hours ([performance measurements](../../dev/validation/performance.md)); the two runs used different revisions and settings, so the ratio is not a matched speedup.
 
 Most analyses do not need an index.
 The [gene-list LD scores](gene-list-ld-scores.md) and [cell-type enrichment](cell-type-enrichment.md) workflows compute gene-list LD scores directly from the PLINK reference panel, and this page assumes you know that route.
@@ -13,7 +14,7 @@ The [gene-list LD scores](gene-list-ld-scores.md) and [cell-type enrichment](cel
 | Route | Use when | What you supply |
 | --- | --- | --- |
 | Direct `ldscore` | You run a few gene-list batches, or need settings that change between runs. | Baseline annotations, a PLINK reference panel, a gene coordinate catalog and the padding, on every run. |
-| Indexed `ldscore` | You test many gene-list batches against one fixed baseline, PLINK reference panel and gene coordinate catalog. | A gene LD-score index, built once with `ldsc build-gene-ldscore-index`; it contains the gene coordinate catalog and all scientific settings. |
+| Indexed `ldscore` | Your gene lists all draw from one fixed gene coordinate catalog, such as all protein-coding genes, with one fixed baseline and PLINK reference panel, and you want fast repeated runs. | A gene LD-score index, built once with `ldsc build-gene-ldscore-index`; it contains the gene coordinate catalog and all scientific settings. |
 
 Both routes write the same kind of self-contained LD-score directory, which `partitioned-h2` reads without the index.
 Every scientific setting is fixed when the index is built, so an index pays off only when many runs share those settings.

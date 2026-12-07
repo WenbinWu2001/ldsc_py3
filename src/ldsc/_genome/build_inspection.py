@@ -16,8 +16,8 @@ from pyarrow import ArrowNotImplementedError
 import pyarrow.parquet as pq
 
 from .build_evidence import (
-    UNCOVERED_CHROMOSOME, build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames,
-    text_options,
+    UNCOVERED_CHROMOSOME, build_position_columns, candidate_rows, chromosome_list, r2_members, r2_sidecar_path,
+    table_frames, text_options,
 )
 from .._runtime.artifacts import declared_result_file
 from .._core.columns import RESTRICTION_CHRPOS_SPEC_MAP, normalize_genome_build, resolve_optional_column
@@ -50,8 +50,8 @@ class _Inspection:
     # Each group describes one coordinate system. Named groups are alternatives.
     groups: dict[str, list[_Evidence]] = field(default_factory=dict)
     modes: set[str] = field(default_factory=set)
-    # Chromosomes that cannot be inferred, such as X; they leave the build known.
-    unchecked: list[str] = field(default_factory=list)
+    # (path, chromosome) pairs that cannot be inferred, such as X; they leave the build known.
+    unchecked: list[tuple[str, str]] = field(default_factory=list)
 
     def add(self, source, build=None, detail=_NO_EVIDENCE, *, group=""):
         self.groups.setdefault(group, []).append(_Evidence(str(source), build, detail))
@@ -100,7 +100,11 @@ class _Inspection:
                 + "\n".join(dict.fromkeys(conflicts))
                 + "\nCheck the listed declarations and coordinates; supply a consistent artifact."
             )
-        lines.extend(f"Not checked: {source} ({UNCOVERED_CHROMOSOME})." for source in self.unchecked)
+        by_path = {}
+        for path, chrom in self.unchecked:
+            by_path.setdefault(path, []).append(chrom)
+        lines.extend(f"Not checked: {path} [{chromosome_list(chroms)}] ({UNCOVERED_CHROMOSOME})."
+                     for path, chroms in by_path.items())
         if self.modes and self.modes <= {"rsid", "rsid_allele_aware"}:
             lines.append(_RSID_NOTICE)
         return "\n".join(lines)
@@ -405,7 +409,7 @@ def _infer_frames(result: _Inspection, path: Path, frames) -> None:
     for chrom, sample in samples.items():
         source = f"{path} [chr{chrom}]"
         if sample is None:
-            result.unchecked.append(source)
+            result.unchecked.append((str(path), chrom))
             continue
         try:
             inference = infer_chr_pos_build(sample, context=source)

@@ -2,7 +2,7 @@
 
 Concrete user builds must agree with input declarations and supply the build
 for unlabeled inputs without statistical inference. Otherwise each selected
-input contributes declared or sampled evidence, and unresolved coordinate inputs
+input contributes declared or inferred evidence, and unresolved coordinate inputs
 remain errors even when other inputs agree. Numerical readers consume the
 resolved build; they do not repeat this workflow-level decision.
 """
@@ -20,10 +20,11 @@ from .._core.columns import (
 )
 from ..errors import LDSCInputError, LDSCUserError
 from .build_evidence import (
-    UNCOVERED_CHROMOSOME, build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames,
-    text_options,
+    UNCOVERED_CHROMOSOME, build_position_columns, candidate_rows, chromosome_list, r2_members, r2_sidecar_path,
+    table_frames, text_options,
 )
-from .build_inference import infer_chr_pos_build
+from .build_inference import DOMINANCE_THRESHOLD, MIN_INSPECTED_REFERENCE_SNPS, infer_chr_pos_build
+from .hm3 import packaged_hm3_curated_map_path
 from .._runtime.paths import resolve_file_group, resolve_plink_prefix_group, split_cli_path_tokens
 
 _INPUT_ERRORS = (OSError, ValueError, KeyError, EOFError, LDSCUserError)
@@ -32,13 +33,24 @@ _BUILDS = frozenset(("hg19", "hg38"))
 
 @dataclass(frozen=True)
 class BuildEvidence:
-    """One input's declared, inferred, unresolved, or unchecked build evidence."""
+    """One input's declared, inferred, unresolved, or unchecked build evidence.
+
+    Coordinate inference records one entry per chromosome. ``chromosome``
+    names it, and ``matches`` counts its informative HM3 matches (None when
+    the chromosome was not inferred). Entries of one input that share an
+    ``outcome`` (an inferred basis, too few matches, or no packaged coverage)
+    merge into one report line; ``outcome=None`` keeps an entry on its own line,
+    as an inconclusive chromosome needs its own hypothesis support.
+    """
 
     role: str
     source: str
     builds: frozenset[str]
     detail: str
     unchecked: bool = False
+    chromosome: str | None = None
+    matches: int | None = None
+    outcome: str | None = None
 
 
 class GenomeBuildCheck:
@@ -55,7 +67,10 @@ class GenomeBuildCheck:
     option : str or None
         Existing CLI build option, or None when no assertion is available.
     logger : logging.Logger or None
-        Receives the complete grouped report on failure.
+        Receives the resolved build and, at DEBUG, the grouped report. On
+        failure it receives only the one-line-per-chromosome report at INFO:
+        the raised error carries the grouped report, and the CLI boundary
+        prints it once.
     """
 
     def __init__(self, requested, *, context, option="--genome-build", logger=None):
@@ -116,20 +131,34 @@ class GenomeBuildCheck:
             if not samples and not declared and not self.explicit and infer_unlabeled:
                 self.unresolved(role, source, "no coordinate rows")
             for chrom, sample in samples.items():
-                label = f"{source} [chr{chrom}]"
-                if sample is None:
-                    self.evidence.append(BuildEvidence(
-                        role, label, frozenset(), f"{UNCOVERED_CHROMOSOME}; uses the workflow build", True))
-                    continue
-                try:
-                    inference = infer_chr_pos_build(sample, context=label)
-                    self.inferences.append((str(source), inference))
-                    self.declared(role, label, inference.genome_build,
-                                  f"coordinate inference; {inference.inspected_snp_count} informative HM3 matches; {inference.coordinate_basis}")
-                except _INPUT_ERRORS as exc:
-                    self.unresolved(role, label, exc)
+                self.evidence.append(self._chromosome_evidence(role, str(source), chrom, sample))
         except _INPUT_ERRORS as exc:
             self.unresolved(role, source, exc)
+
+    def _chromosome_evidence(self, role, source, chrom, sample):
+        """Infer one chromosome's build; ``sample`` is None when the packaged table does not cover it."""
+        entry = dict(role=role, source=source, chromosome=chrom)
+        if sample is None:
+            outcome = "uncovered"
+            return BuildEvidence(builds=frozenset(), detail=_outcome_detail(outcome, [None]), unchecked=True,
+                                 outcome=outcome, **entry)
+        try:
+            inference = infer_chr_pos_build(sample, context=f"{source} [chr{chrom}]")
+        except _INPUT_ERRORS as exc:
+            matches = getattr(exc, "inspected_snp_count", None)
+            support = getattr(exc, "hypothesis_support", None)
+            if support is not None:
+                detail = f"below the {DOMINANCE_THRESHOLD:.0%} support threshold; hypothesis support: {support}"
+                return BuildEvidence(builds=frozenset(), detail=detail, matches=matches, **entry)
+            if matches is not None:
+                return BuildEvidence(builds=frozenset(), detail=_outcome_detail("too few", [matches]),
+                                     matches=matches, outcome="too few", **entry)
+            reason = str(exc).split("Pass --genome-build")[0].strip()
+            return BuildEvidence(builds=frozenset(), detail=reason, **entry)
+        self.inferences.append((source, inference))
+        outcome, matches = f"inferred {inference.coordinate_basis}", inference.inspected_snp_count
+        return BuildEvidence(builds=frozenset([inference.genome_build]), detail=_outcome_detail(outcome, [matches]),
+                             matches=matches, outcome=outcome, **entry)
 
     def paths(self, role, tokens, *, bim=False, restriction_mode=None):
         """Resolve exact paths, globs, and @ suites without short-circuiting siblings."""
@@ -176,7 +205,9 @@ class GenomeBuildCheck:
             for path in next(iter(alternatives.values())):
                 self.table(role, path)
             return
-        entry = BuildEvidence(role, str(root), frozenset(alternatives), 'available R2 matrix build children')
+        children = " and ".join(sorted(alternatives))
+        entry = BuildEvidence(role, str(root), frozenset(alternatives),
+                              f"R2 matrix build children {children}; follows the resolved build")
         self.evidence.append(entry)
         self._panel_alternatives.append((entry, alternatives))
 
@@ -236,7 +267,10 @@ class GenomeBuildCheck:
                 return
             alternatives = build_position_columns(columns, context=str(path))
             if alternatives:
-                entry = BuildEvidence(role, str(path), frozenset(alternatives), "alternative build-specific position columns")
+                columns_text = " and ".join(alternatives[build] for build in sorted(alternatives))
+                detail = (f"build-specific position columns {columns_text}; follows the resolved build"
+                          if len(alternatives) > 1 else f"build-specific position column {columns_text}")
+                entry = BuildEvidence(role, str(path), frozenset(alternatives), detail)
                 self.evidence.append(entry)
                 generic = resolve_optional_column([col for col in columns if col not in alternatives.values()],
                                                   RESTRICTION_CHRPOS_SPEC_MAP["POS"], context=str(path))
@@ -332,18 +366,56 @@ class GenomeBuildCheck:
         else:
             message += "Regenerate or supply matching upstream artifacts. "
         message += "See https://wenbinwu2001.github.io/ldsc_py3/user-guide/troubleshooting.html#common-genome-build-consistency-check-failed."
-        if self.logger:
-            self.logger.error(message)
+        # The CLI boundary reports the error itself; the log keeps the per-chromosome counts it merges.
+        if self.logger and any(entry.chromosome for entry in self.evidence):
+            self.logger.info(self.report(merged=False))
         error = LDSCInputError(message)
         error.build_evidence = tuple(self.evidence)
         raise error
 
-    def report(self, resolved=None):
-        groups = {key: [] for key in ("hg19", "hg38", "unresolved", "unchecked")}
-        for entry in self.evidence:
+    def report(self, resolved=None, *, merged=True):
+        """Group the evidence by build; ``merged`` joins chromosomes of one input that share an outcome.
+
+        An input that offers both builds is listed under ``either build`` until
+        ``resolved`` names the build it follows.
+        """
+        groups = {key: {} for key in ("hg19", "hg38", "either build", "unresolved", "unchecked")}
+        for index, entry in enumerate(self.evidence):
             group = "unchecked" if entry.unchecked else (
                 next(iter(entry.builds)) if len(entry.builds) == 1 else
-                resolved if resolved in entry.builds else "unresolved")
-            groups[group].append(f"    {entry.role}: {entry.source} ({entry.detail})")
-        return "Build evidence across inputs:\n" + "\n".join(
-            f"  {group}:\n" + ("\n".join(rows) if rows else "    none") for group, rows in groups.items())
+                resolved if resolved in entry.builds else
+                "either build" if entry.builds else "unresolved")
+            key = (entry.role, entry.source, entry.outcome) if merged and entry.outcome else index
+            groups[group].setdefault(key, []).append(entry)
+        lines = ["Build evidence across inputs:" if merged else "Build evidence across inputs, per chromosome:"]
+        for group, rows in groups.items():
+            lines.append(f"  {group}:")
+            lines.extend(_report_line(entries) for entries in rows.values())
+            if not rows:
+                lines.append("    none")
+        return "\n".join(lines)
+
+
+def _report_line(entries):
+    """Render one input's entries, which share an outcome when there are several."""
+    first = entries[0]
+    source = first.source
+    if source == packaged_hm3_curated_map_path():
+        source = "packaged HM3 map (hm3_curated_map.tsv.gz)"
+    chromosomes = [entry.chromosome for entry in entries if entry.chromosome]
+    if chromosomes:
+        source += f" [{chromosome_list(chromosomes)}]"
+    detail = _outcome_detail(first.outcome, [entry.matches for entry in entries]) if len(entries) > 1 else first.detail
+    return f"    {first.role}: {source} ({detail})"
+
+
+def _outcome_detail(outcome, matches):
+    """Describe a shared chromosome outcome; ``matches`` holds each chromosome's informative HM3 matches."""
+    if outcome == "uncovered":
+        return f"{UNCOVERED_CHROMOSOME}; uses the workflow build"
+    if outcome == "too few":
+        count = f"at most {max(matches)} per chromosome" if len(matches) > 1 else matches[0]
+        return f"too few informative HM3 matches: {count}; at least {MIN_INSPECTED_REFERENCE_SNPS} required"
+    low, high = min(matches), max(matches)
+    count = low if low == high else f"{low}-{high}"
+    return f"coordinate inference; {count} informative HM3 matches; {outcome.removeprefix('inferred ')}"

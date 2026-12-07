@@ -234,13 +234,94 @@ def test_chromosomes_outside_the_packaged_reference_are_unchecked():
     check = GenomeBuildCheck('auto', context='test')
     check.frames('--raw-sumstats-file', 'raw', [pd.concat([coordinates(1, 'hg19'), uncovered])])
     assert check.resolve() == 'hg19'
-    assert [(entry.source, entry.unchecked) for entry in check.evidence if not entry.builds] == [
-        ('raw [chrX]', True), ('raw [chrY]', True), ('raw [chrMT]', True)]
+    assert [(entry.source, entry.chromosome, entry.unchecked) for entry in check.evidence if not entry.builds] == [
+        ('raw', 'X', True), ('raw', 'Y', True), ('raw', 'MT', True)]
     # Without a covered chromosome there is no checked evidence, so auto still fails.
     only = GenomeBuildCheck('auto', context='test')
     only.frames('--raw-sumstats-file', 'raw', [uncovered])
     with pytest.raises(LDSCInputError, match='could not be inferred'):
         only.resolve()
+
+
+def _failed_build_check(check):
+    """Return the error that ``check.resolve()`` raises and its report."""
+    with pytest.raises(LDSCInputError) as caught:
+        check.resolve()
+    return caught.value, str(caught.value)
+
+
+def test_cli_reports_a_failed_build_check_once(tmp_path):
+    # The CLI boundary owns the terminal error report (docs/dev/design/logging.md); the workflow log keeps
+    # one copy in its failure footer.
+    import subprocess
+    import sys
+    raw = tmp_path / 'raw.tsv'
+    raw.write_text('SNP CHR POS A1 A2 P BETA N\n'
+                   + ''.join(f'rs{i} 1 {1000 * (i + 1)} A G 0.5 0.1 1000\n' for i in range(50)))
+    result = subprocess.run(
+        [sys.executable, '-m', 'ldsc', 'munge-sumstats', '--raw-sumstats-file', str(raw),
+         '--snp-identifier', 'chr_pos', '--source-genome-build', 'auto', '--output-genome-build', 'hg19',
+         '--output-dir', str(tmp_path / 'out')],
+        capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert result.stderr.count('Genome-build consistency check failed') == 1, result.stderr
+    log = (tmp_path / 'out' / 'diagnostics' / 'sumstats.log').read_text()
+    assert log.count('Genome-build consistency check failed') == 1
+
+
+def test_failed_report_merges_the_chromosomes_of_one_outcome(caplog):
+    import logging
+    from ldsc._genome.build_policy import GenomeBuildCheck
+    sparse = pd.DataFrame({'CHR': [str(chrom) for chrom in (1, 2, 3) for _ in range(50)],
+                           'POS': [100 * (index + 1) for _ in range(3) for index in range(50)]})
+    uncovered = pd.DataFrame({'CHR': 'X', 'POS': range(1000, 1300)})
+    check = GenomeBuildCheck('auto', context='test', logger=logging.getLogger('LDSC.test'))
+    check.frames('--raw-sumstats-file', 'raw', [pd.concat([sparse, coordinates(2, 'hg19', 10), uncovered])])
+    with caplog.at_level(logging.INFO):
+        error, message = _failed_build_check(check)
+    assert ('    --raw-sumstats-file: raw [chr1-3] (too few informative HM3 matches: at most 10 per chromosome; '
+            'at least 200 required)\n') in message
+    assert ('    --raw-sumstats-file: raw [chrX] (not covered by the packaged HM3 inference SNPs; '
+            'uses the workflow build)\n') in message
+    assert 'Could not infer genome build for raw' not in message
+    assert [(entry.chromosome, entry.matches) for entry in error.build_evidence] == [
+        ('1', 0), ('2', 10), ('3', 0), ('X', None)]
+    # Per-chromosome counts stay in the workflow log.
+    assert 'raw [chr2] (too few informative HM3 matches: 10; at least 200 required)' in caplog.text
+
+
+def test_failed_report_keeps_disagreeing_chromosomes_apart():
+    from ldsc._genome.build_policy import GenomeBuildCheck
+    mixed = lambda chrom: pd.concat([coordinates(chrom, 'hg19', 250), coordinates(chrom, 'hg38').iloc[250:]])
+    check = GenomeBuildCheck('auto', context='test')
+    check.frames('--raw-sumstats-file', 'raw', [pd.concat(
+        [coordinates(1, 'hg19'), coordinates(2, 'hg19'), coordinates(3, 'hg38'), mixed(4), mixed(5)])])
+    _, message = _failed_build_check(check)
+    assert ('  hg19:\n    --raw-sumstats-file: raw [chr1, chr2] '
+            '(coordinate inference; 500 informative HM3 matches; 1-based)\n') in message
+    assert ('  hg38:\n    --raw-sumstats-file: raw [chr3] '
+            '(coordinate inference; 500 informative HM3 matches; 1-based)\n') in message
+    # Each inconclusive chromosome keeps its own line and hypothesis support (about 50% for each build).
+    for chrom in (4, 5):
+        line = next(line for line in message.splitlines() if line.startswith(f'    --raw-sumstats-file: raw [chr{chrom}] '))
+        assert '(below the 98% support threshold; hypothesis support: hg19/1-based=' in line
+        assert 'hg38/1-based=250/' in line
+
+
+def test_failed_report_lists_two_build_inputs_as_either_build(tmp_path):
+    from ldsc._genome.build_policy import GenomeBuildCheck
+    from ldsc._genome.hm3 import packaged_hm3_curated_map_path
+    keep = tmp_path / 'keep.tsv'
+    pd.DataFrame({'CHR': [1], 'hg19_POS': [100], 'hg38_POS': [200]}).to_csv(keep, sep='\t', index=False)
+    check = GenomeBuildCheck('auto', context='test')
+    check.frames('--raw-sumstats-file', 'raw', [pd.DataFrame({'CHR': '1', 'POS': range(100, 5100, 100)})])
+    check.paths('--sumstats-snps-file', packaged_hm3_curated_map_path(), restriction_mode='chr_pos')
+    check.paths('--regr-snps-file', str(keep), restriction_mode='chr_pos')
+    _, message = _failed_build_check(check)
+    either = message.split('  either build:\n')[1].split('  unresolved:\n')[0]
+    columns = 'build-specific position columns hg19_POS and hg38_POS; follows the resolved build'
+    assert either == (f'    --sumstats-snps-file: packaged HM3 map (hm3_curated_map.tsv.gz) ({columns})\n'
+                      f'    --regr-snps-file: {keep} ({columns})\n')
 
 
 def test_converter_explicit_build_is_authoritative():

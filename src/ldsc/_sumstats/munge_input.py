@@ -7,7 +7,7 @@
 
 """Resolve raw summary-statistics inputs for the munging workflow.
 
-Header aliases, DANER profiles, sample-size selection and bounded source-build
+Header aliases, DANER profiles, sample-size selection and source-build
 inference belong here. :func:`resolve_munge_plan` makes every check and
 decision a munging run makes before its munging pass (the raw schema from
 :func:`resolve_raw_schema`, the keep-list path, ``INC_ALLELE``/``DEC_ALLELE``
@@ -688,8 +688,8 @@ def _record_raw_build_evidence(check: GenomeBuildCheck, schema: RawSchema, chr_c
     """Record the raw file's build evidence on ``check``, reading the file as munging reads it.
 
     A ``genome_build`` column or a selected build-specific position column,
-    such as ``hg19_POS``, declares the build. Otherwise ``auto`` samples the
-    coordinate rows, while an explicit build records nothing from them,
+    such as ``hg19_POS``, declares the build. Otherwise ``auto`` scans every
+    coordinate row, while an explicit build records nothing from them,
     because unlabeled coordinate rows carry no declaration. A file that
     cannot be read this way leaves the build unresolved.
     """

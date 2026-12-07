@@ -10,23 +10,42 @@ and error handling.
 
 import bz2
 import gzip
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from .._core.chromosomes import chrom_sort_key
 from .._core.columns import RESTRICTION_HG19_POS_SPEC, RESTRICTION_HG38_POS_SPEC, resolve_optional_column
 from .._core.coordinates import normalize_chr_pos_frame
 from .build_inference import packaged_candidate_positions
 
 # Why a chromosome outside the packaged reference table, such as X, is not checked.
-UNCOVERED_CHROMOSOME = "no packaged HM3 inference SNPs on this chromosome"
+UNCOVERED_CHROMOSOME = "not covered by the packaged HM3 inference SNPs"
 
 # R2 matrix file names. ``_refpanel.r2_format.r2_matrix_file_paths`` owns them, but
 # this lower tier cannot import it; tests/refpanel/test_r2_matrix_chromosome.py
 # checks that the two spellings agree.
 R2_PARQUET_GLOB = "chr*_r2.parquet"
+
+
+def chromosome_list(chromosomes) -> str:
+    """Name canonical chromosome labels compactly, such as ``chr1-3, chr5, chrX``.
+
+    Autosomes come first in numeric order, and runs of three or more
+    consecutive autosomes collapse to a range; other chromosomes follow in the
+    package order (X, Y, MT, M).
+    """
+    labels = set(chromosomes)
+    autosomes = sorted(int(label) for label in labels if label.isdigit())
+    names = []
+    for _, run in groupby(enumerate(autosomes), key=lambda pair: pair[1] - pair[0]):
+        run = [value for _, value in run]
+        names.extend([f"chr{run[0]}-{run[-1]}"] if len(run) >= 3 else (f"chr{value}" for value in run))
+    names.extend(f"chr{label}" for label in sorted(labels - {str(value) for value in autosomes}, key=chrom_sort_key))
+    return ", ".join(names)
 
 
 def r2_sidecar_path(path) -> Path | None:

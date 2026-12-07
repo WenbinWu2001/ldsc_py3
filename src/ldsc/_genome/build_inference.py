@@ -338,7 +338,10 @@ def infer_chr_pos_build(
     ValueError
         If fewer than ``MIN_INSPECTED_REFERENCE_SNPS`` informative reference
         SNPs are observed, or if the best hypothesis does not meet
-        ``DOMINANCE_THRESHOLD``.
+        ``DOMINANCE_THRESHOLD``. The error carries ``inspected_snp_count``, the
+        number of informative matches; the threshold error also carries
+        ``hypothesis_support``, the formatted support of every hypothesis, so a
+        caller can report the outcome without parsing the message.
 
     See Also
     --------
@@ -362,28 +365,34 @@ def infer_chr_pos_build(
         for name, *_rest in _HYPOTHESIS_ORDER
     }
     if inspected < MIN_INSPECTED_REFERENCE_SNPS:
-        raise LDSCInputError(
+        error = LDSCInputError(
             f"Could not infer genome build for {context}: matched {inspected} informative HM3 reference SNPs, "
             f"but at least {MIN_INSPECTED_REFERENCE_SNPS} are required. "
             "Most likely the input has too few HapMap3-like CHR/POS rows or the coordinates use the wrong build. "
             f"Pass --genome-build hg19 or --genome-build hg38 explicitly. Other causes & fixes: {_GENOME_BUILD_TROUBLESHOOTING}"
         )
+        error.inspected_snp_count = inspected
+        raise error
 
     best_name, best_fraction = max(
         match_fractions.items(),
         key=lambda item: (item[1], match_counts[item[0]], item[0]),
     )
     if best_fraction < DOMINANCE_THRESHOLD:
-        raise LDSCInputError(
+        support = _format_hypothesis_support(inspected, match_counts, match_fractions)
+        error = LDSCInputError(
             f"Could not infer genome build for {context}: best hypothesis {best_name} matched "
             f"{match_counts[best_name]}/{inspected} informative SNPs ({best_fraction:.1%}), "
             f"below the {DOMINANCE_THRESHOLD:.0%} confidence threshold. "
-            f"Hypothesis support: {_format_hypothesis_support(inspected, match_counts, match_fractions)}. "
+            f"Hypothesis support: {support}. "
             "Most likely the input mixes genome builds or coordinate bases, shown by substantial support for a second hypothesis; "
             "small support spread across the other hypotheses instead suggests chance coordinate coincidences in a dense input. "
             f"Pass --genome-build hg19 or --genome-build hg38 explicitly after confirming the source build. "
             f"Other causes & fixes: {_GENOME_BUILD_TROUBLESHOOTING}"
         )
+        error.inspected_snp_count = inspected
+        error.hypothesis_support = support
+        raise error
 
     build, basis = _hypothesis_metadata(best_name)
     summary_message = _build_summary_message(build, basis, inspected, match_counts, match_fractions)

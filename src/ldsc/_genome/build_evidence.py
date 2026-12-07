@@ -3,21 +3,22 @@
 ``_genome.build_policy.GenomeBuildCheck`` resolves one workflow build, and
 ``_genome.build_inspection`` reports the build of a saved artifact. Both read
 the same raw evidence: table chunks, leading ``# ldsc:`` comments of text
-tables, bounded per-chromosome coordinate samples, and the R2 matrix files of
-a directory. Each consumer keeps its own decision and error handling.
+tables, the per-chromosome coordinate rows that can count as build evidence,
+and the R2 matrix files of a directory. Each consumer keeps its own decision
+and error handling.
 """
 
 import bz2
 import gzip
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
 from .._core.columns import RESTRICTION_HG19_POS_SPEC, RESTRICTION_HG38_POS_SPEC, resolve_optional_column
 from .._core.coordinates import normalize_chr_pos_frame
-
-SAMPLE_ROWS = 5000
+from .build_inference import packaged_candidate_positions
 
 # R2 matrix file names. ``_refpanel.r2_format.r2_matrix_file_paths`` owns them, but
 # this lower tier cannot import it; tests/refpanel/test_r2_matrix_chromosome.py
@@ -53,27 +54,37 @@ def build_position_columns(columns, *, context) -> dict[str, str]:
     return {build: column for build, column in found.items() if column is not None}
 
 
-def sample_chromosomes(frames, *, context) -> dict:
-    """Keep at most ``SAMPLE_ROWS`` usable coordinate rows per chromosome.
+def candidate_rows(frames, *, context) -> dict:
+    """Keep each chromosome's coordinate rows that can count as build evidence.
 
-    Every frame is streamed, so every chromosome is discovered. Each frame
-    needs ``CHR`` and ``POS`` columns; rows with unusable coordinates are
-    dropped. Returns ``{chromosome: sample}`` in order of first appearance.
-    Reader and normalization errors propagate to the caller.
+    Every row of every frame is examined, so every chromosome is discovered
+    and no part of a chromosome is skipped. A row is kept only at a position
+    that a SNP of the packaged reference table takes, on the row's
+    chromosome, under one of the four build and coordinate-basis hypotheses
+    (``packaged_candidate_positions()``); repeated positions are kept once.
+    Scoring the kept rows therefore gives the inference for the whole
+    chromosome, while memory stays bounded by the packaged table: at most
+    four positions per SNP of that table.
+
+    Each frame needs ``CHR`` and ``POS`` columns; rows with unusable
+    coordinates are dropped. Returns ``{chromosome: rows}`` in order of first
+    appearance, with an empty frame for a chromosome none of whose rows is a
+    candidate. Reader and normalization errors propagate to the caller.
     """
-    samples, counts = {}, {}
+    candidates = packaged_candidate_positions()
+    found = {}
     for frame in frames:
         frame, _ = normalize_chr_pos_frame(
             frame.loc[:, ["CHR", "POS"]], context=str(context),
             coordinate_policy="drop", min_position=0, logger=None,
         )
         for chrom, group in frame.groupby("CHR", sort=False):
-            room = SAMPLE_ROWS - counts.get(chrom, 0)
-            if room > 0:
-                sample = group.head(room)
-                samples.setdefault(chrom, []).append(sample)
-                counts[chrom] = counts.get(chrom, 0) + len(sample)
-    return {chrom: pd.concat(parts, ignore_index=True) for chrom, parts in samples.items()}
+            positions = group["POS"].to_numpy(dtype="int64")
+            kept = found.setdefault(chrom, set())
+            if chrom in candidates:
+                kept.update(positions[np.isin(positions, candidates[chrom])].tolist())
+    return {chrom: pd.DataFrame({"CHR": chrom, "POS": np.array(sorted(kept), dtype="int64")})
+            for chrom, kept in found.items()}
 
 
 def table_frames(path, columns, parquet=False):

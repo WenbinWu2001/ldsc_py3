@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 This reference expands run-aborting `ldsc` errors with at least three distinct plausible causes, following the [current logging and error-message guide](../dev/design/logging.md#diagnostics-and-troubleshooting).
 It also retains guidance for failed-run artifacts, documented query omissions, and cleanup warnings that users need to interpret.
@@ -228,7 +228,7 @@ The explicit declaration is authoritative and does not convert coordinates.
 The error and workflow log must identify the actual keep-list flag, file, and reason inference failed, with all other inputs included in the grouped report.
 The explicit build option allows the user to declare a known build for a small coordinate list without supplying additional inference evidence.
 For panel building or munging, replace the example override with the command's existing `--source-genome-build` option.
-Inference uses bounded samples from every relevant file/chromosome and retains the existing confidence criteria; an exhaustive coordinate scan is not required.
+Inference examines every row of every relevant file/chromosome, keeps only the rows at positions of the packaged inference reference, and retains the existing confidence criteria.
 
 ### Common: LDSC3 artifact schema or provenance is incompatible
 

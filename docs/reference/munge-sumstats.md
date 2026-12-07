@@ -1,6 +1,6 @@
 # `munge-sumstats`
 
-Last updated on: 2026-11-17
+Last updated on: 2026-12-07
 
 This document explains the public shape of `ldsc munge-sumstats`: what it does,
 what it writes, how genome builds are handled, and how to use `--infer-only`
@@ -81,9 +81,9 @@ Under HM3 quick liftover the packaged HM3 map is read once and serves as both th
 The kernel accepts a `ResolvedMungeInput` and returns a `MungeResult` containing the munged table, counts, coordinate provenance, and separate identity/liftover drop records.
 CLI parsing stays in `_sumstats/munger.py`, artifact writing in `SumstatsDirectoryWriter` (`_sumstats/outputs.py`), and the munged table and its loader in `_sumstats/table.py`; the kernel neither parses CLI flags nor mutates configuration to return results.
 
-Under `auto`, source-build inference reads only `CHR`/`POS`, in chunks through the whole file, and keeps a sample of at most 5,000 rows per chromosome.
+Under `auto`, source-build inference reads only `CHR`/`POS`, in chunks through the whole file, and keeps only the rows at positions of the packaged inference reference.
 It precedes all QC, and shares its coordinate evidence reader with `--infer-only`.
-It reads the raw file with the munging read rules (`_sumstats.munge_kernel.read_raw_sumstats()`: whitespace-delimited fields, `.` and `NA` as missing values, leading `##` lines skipped), so it samples the values the run parses, also when the header line uses tabs and the rows spaces.
+It reads the raw file with the munging read rules (`_sumstats.munge_kernel.read_raw_sumstats()`: whitespace-delimited fields, `.` and `NA` as missing values, leading `##` lines skipped), so it examines the values the run parses, also when the header line uses tabs and the rows spaces.
 The main parsing pass counts raw records as it reads them; it does not reopen the full raw file to count lines after munging.
 
 For Python users, `munger.build_run_summary()` reports parsed `n_input_rows`, final `n_retained_rows`, and `drop_counts`. Headers, leading `##` metadata, and blank lines are excluded. Every drop belongs to the first stage that removes that row, so `sum(drop_counts.values()) == n_input_rows - n_retained_rows`.
@@ -179,7 +179,7 @@ for the source build.
 
 Source `auto` checks raw source coordinates and the coordinate keep list together before QC, using the shared [genome-build policy](snp-identity-and-genome-build.md#genome-build-policy).
 A selected raw position column such as `--pos hg19_POS` declares the source build without coordinate inference, including in `--infer-only`.
-Otherwise inference samples up to 5,000 rows per chromosome and retains the existing HM3 confidence criteria.
+Otherwise inference examines every row and retains the existing HM3 confidence criteria.
 A concrete `--source-genome-build hg19` or `hg38` must agree with declarations and supplies the build for unlabeled source positions without fresh inference.
 It does not convert positions or choose the output build.
 

@@ -20,7 +20,7 @@ from .._core.columns import (
 )
 from ..errors import LDSCInputError, LDSCUserError
 from .build_evidence import (
-    build_position_columns, r2_members, r2_sidecar_path, sample_chromosomes, table_frames, text_options,
+    build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames, text_options,
 )
 from .build_inference import infer_chr_pos_build
 from .._runtime.paths import resolve_file_group, resolve_plink_prefix_group, split_cli_path_tokens
@@ -106,7 +106,7 @@ class GenomeBuildCheck:
                 yield frame
 
         try:
-            samples = sample_chromosomes(unlabeled(), context=source)
+            samples = candidate_rows(unlabeled(), context=source)
             if not samples and not declared and not self.explicit and infer_unlabeled:
                 self.unresolved(role, source, "no coordinate rows")
             for chrom, sample in samples.items():

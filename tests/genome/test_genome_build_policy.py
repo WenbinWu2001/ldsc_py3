@@ -10,6 +10,7 @@ from ldsc.errors import LDSCInputError
 from ldsc._genome.build_inference import load_packaged_reference_table
 from ldsc._ldscore.workflow import _DirectConfigs, _resolve_ldscore_chr_pos_genome_build
 from ldsc._ldscore.outputs import LDScoreOutputConfig
+from tests.genome_build_fixtures import dense_sorted_chromosome
 
 
 def ldscore_configs(*, baseline_annot_sources=(), query_annot_bed_sources=(), plink_prefix=None, r2_matrix_dir=None,
@@ -35,7 +36,8 @@ def ldscore_configs(*, baseline_annot_sources=(), query_annot_bed_sources=(), pl
 
 def coordinates(chrom, build, n=500):
     reference = load_packaged_reference_table()
-    rows = reference.loc[reference.CHR.astype(str).eq(str(chrom))].head(n)
+    rows = reference.loc[reference.CHR.astype(str).eq(str(chrom))]
+    rows = rows if n is None else rows.head(n)
     return pd.DataFrame({"CHR": rows.CHR, "POS": rows[f"{build}_POS"]})
 
 
@@ -199,6 +201,21 @@ def test_munge_preview_trusts_the_selected_build_specific_source_column(tmp_path
     assert not (tmp_path / 'unused').exists()
 
 
+def test_munge_preview_infers_the_build_of_a_dense_sorted_chromosome(tmp_path):
+    # A full imputed GWAS sorted by position reaches few reference SNPs in its first rows of a chromosome;
+    # the build check must use every row, as the tutorial's raw files require.
+    from ldsc._sumstats.munger import main
+    raw = dense_sorted_chromosome(1, 'hg19')
+    reference_rows = coordinates(1, 'hg19', n=None)
+    assert raw.head(5000).POS.isin(reference_rows.POS).sum() < 200 <= raw.POS.isin(reference_rows.POS).sum()
+    source = tmp_path / 'raw.tsv'
+    raw.assign(SNP='rs1', A1='A', A2='G', P=0.5, BETA=0.1, N=1000).to_csv(source, sep='\t', index=False)
+    result = main(['--raw-sumstats-file', str(source), '--output-dir', str(tmp_path / 'unused'),
+                   '--snp-identifier', 'chr_pos', '--source-genome-build', 'auto',
+                   '--output-genome-build', 'hg19', '--infer-only'])
+    assert result.source_genome_build == 'hg19', result.notes
+
+
 def test_converter_explicit_build_is_authoritative():
     from ldsc._genome.build_policy import GenomeBuildCheck
     from ldsc._ldscore.legacy_converter import _resolve_output_coordinates
@@ -328,6 +345,18 @@ def test_ldscore_plink_only_auto_resolves_from_bim(tmp_path):
     (tmp_path / 'panel.bed').write_bytes(b'\x6c\x1b\x01' + bytes(len(frame)))
     (tmp_path / 'panel.fam').write_text('f i 0 0 1 -9\n')
     assert _resolve_ldscore_chr_pos_genome_build(ldscore_configs(plink_prefix=str(prefix)), 'auto') == 'hg38'
+
+
+def test_build_evidence_keeps_each_candidate_position_once():
+    # Memory is bounded by the packaged table, yet scoring the kept rows equals scoring every row.
+    from ldsc._genome.build_evidence import candidate_rows
+    from ldsc._genome.build_inference import infer_chr_pos_build
+    dense = dense_sorted_chromosome(1, 'hg19')
+    kept = candidate_rows([dense, dense.head(3000)], context='test')
+    assert list(kept) == ['1']
+    assert kept['1'].POS.tolist() == sorted(set(coordinates(1, 'hg19', n=None).POS))
+    whole = infer_chr_pos_build(dense, context='every row')
+    assert infer_chr_pos_build(kept['1'], context='kept rows').match_counts == whole.match_counts
 
 
 def test_build_sample_preserves_existing_invalid_coordinate_drop_policy():

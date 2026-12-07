@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib import resources
 
+import numpy as np
 import pandas as pd
 
 from .._core.coordinates import CoordinateDropReport, CoordinatePolicy, normalize_chr_pos_frame
@@ -182,6 +183,32 @@ def load_packaged_reference_table() -> pd.DataFrame:
     with resources.as_file(resource) as path:
         df = pd.read_csv(path, sep="\t", compression="gzip")
     return df.loc[:, ["CHR", "hg19_POS", "hg38_POS"]].copy()
+
+
+@lru_cache(maxsize=1)
+def packaged_candidate_positions() -> dict[str, np.ndarray]:
+    """Return the positions that can count as evidence in :func:`infer_chr_pos_build`.
+
+    A SNP of the packaged reference table can appear in an input at four
+    positions, one per hypothesis: its hg19 or hg38 position, or one base
+    lower under 0-based coordinates. Scoring ignores input positions outside
+    this set, so keeping only the input rows at these positions gives the
+    same inference as scoring every row.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        Sorted unique int64 positions keyed by canonical chromosome label.
+        Only chromosomes of the packaged table have a key. The cached arrays
+        are shared; callers must not modify them.
+    """
+    reference = load_packaged_reference_table()
+    positions = pd.DataFrame({
+        "CHR": np.tile(reference["CHR"].astype(str).to_numpy(), len(_HYPOTHESIS_ORDER)),
+        "POS": np.concatenate([reference[pos_column].to_numpy(dtype="int64") + offset
+                               for *_rest, pos_column, offset in _HYPOTHESIS_ORDER]),
+    })
+    return {chrom: np.unique(group["POS"].to_numpy()) for chrom, group in positions.groupby("CHR", sort=False)}
 
 
 def resolve_chr_pos_table(

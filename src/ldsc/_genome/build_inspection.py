@@ -16,7 +16,7 @@ from pyarrow import ArrowNotImplementedError
 import pyarrow.parquet as pq
 
 from .build_evidence import (
-    build_position_columns, r2_members, r2_sidecar_path, sample_chromosomes, table_frames, text_options,
+    build_position_columns, candidate_rows, r2_members, r2_sidecar_path, table_frames, text_options,
 )
 from .._runtime.artifacts import declared_result_file
 from .._core.columns import RESTRICTION_CHRPOS_SPEC_MAP, normalize_genome_build, resolve_optional_column
@@ -386,13 +386,14 @@ def _inspect_directory(root: Path) -> _Inspection:
 
 
 def _infer_frames(result: _Inspection, path: Path, frames) -> None:
-    """Score bounded SNP samples from every chromosome, using existing thresholds.
+    """Score every chromosome's coordinates, using existing thresholds.
 
-    Coordinates are streamed to discover all chromosomes; only the first 5,000
-    usable rows per chromosome are retained. Reader errors propagate as input
-    failures, while insufficient HM3 evidence becomes an unknown result.
+    Every row is examined; only rows at candidate positions of the packaged
+    reference table are retained (``candidate_rows()``). Reader errors
+    propagate as input failures, while insufficient HM3 evidence becomes an
+    unknown result.
     """
-    samples = sample_chromosomes(frames, context=path)
+    samples = candidate_rows(frames, context=path)
     if not samples:
         result.add(path)
     for chrom, sample in samples.items():

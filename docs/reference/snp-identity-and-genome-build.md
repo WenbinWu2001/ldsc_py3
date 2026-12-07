@@ -1,6 +1,6 @@
 # SNP Identifier / Genome Build: Default Design
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 ## Standalone build inspection
 
@@ -16,9 +16,9 @@ It does not accept batches, globs, chromosome-suite expansion, build overrides, 
 No new Python API is exported.
 
 Concrete metadata or build-specific position columns establish a declared build, using the existing build aliases.
-Otherwise, recognizable SNP coordinates are sampled from every relevant file/chromosome, using at most 5,000 usable rows per file/chromosome and the existing HM3 criteria of at least 200 informative matches and at least 99% support.
+Otherwise, the build is inferred from the recognizable SNP coordinates of every relevant file/chromosome: every row is examined, and the rows at positions of the packaged inference reference must meet the existing HM3 criteria of at least 200 informative matches and at least 99% support.
 The inferred output includes the input coordinate basis; no coordinates are changed.
-Declared metadata is not independently verified, and inference does not examine every coordinate row for agreement.
+Declared metadata is not independently verified.
 The helper reports the artifact's own coordinates rather than substituting an upstream source build.
 For example, a panel's emitted builds describe its outputs; `source_genome_build` does not replace them.
 
@@ -81,13 +81,13 @@ A concrete user-supplied build bypasses fresh coordinate inference while retaini
 A disagreement stops the run before substantial computation or scientific output publication.
 Repair the inputs by supplying matching coordinates, correcting erroneous metadata only after verification, or performing an explicit liftover.
 
-For inputs that require coordinate inference, sample at most 5,000 rows from every relevant file/chromosome.
-Coordinate columns are streamed to discover chromosomes; inference uses only those bounded samples.
+For inputs that require coordinate inference, examine every row of every relevant file/chromosome.
+Coordinate columns are streamed; a row is kept only at a position that a SNP of the packaged inference reference takes on its chromosome under one of the four hypotheses below, and each position is kept once.
+Memory is therefore bounded by the packaged inference reference (at most 4,000 positions per autosome), and inference on the kept rows equals inference on every row.
 The current criteria require at least 200 uniquely informative packaged HM3 matches and at least 99% support for the winning build/coordinate-basis hypothesis.
 See `MIN_INSPECTED_REFERENCE_SNPS` and `DOMINANCE_THRESHOLD` in [_genome/build_inference.py](../../src/ldsc/_genome/build_inference.py).
 Successful inference for one input must not stop evidence collection for the remaining inputs or shards.
-An exhaustive build check of every coordinate row is not performed.
-Mixtures confined to unsampled rows can escape detection.
+Only rows at those positions count as evidence, so a mixture confined to rows away from them escapes detection.
 
 ### Inference method and reference maps
 
@@ -105,7 +105,7 @@ Evidence collected per input type before a workflow build is resolved (`GenomeBu
 
 | Input type | Evidence |
 | --- | --- |
-| Raw summary statistics (text or gzip) and PLINK BIM files | Coordinate columns are streamed, and at most 5,000 usable rows per file and chromosome are kept for inference. |
+| Raw summary statistics (text or gzip) and PLINK BIM files | Coordinate columns are streamed and every row is examined; only rows at positions of the packaged inference reference are kept for inference. |
 | Annotation chromosome suites | All selected shards are checked, using applicable metadata before coordinate samples. |
 | Parquet artifacts | Concrete build declarations in schema metadata are preferred; otherwise recognized SNP coordinate columns are used. |
 | Build-specific coordinate columns | Named hg19 and hg38 positions are declared alternatives; the workflow selects the build it needs. |

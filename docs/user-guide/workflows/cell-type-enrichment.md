@@ -169,7 +169,7 @@ Defaults used by this command:
   The other choices are `category`, `prop-snps`, `prop-h2`, `enrichment`, `enrichment-p`, `coefficient` and `coefficient-p`; p-values sort ascending, other numbers descending, and missing values last.
 
 By default, any failed query stops the run without publishing new results; add `--continue-on-query-error` to keep the successful fits.
-For many gene lists, `--workers 4 --query-batch-size 100` fits up to four models at once while loading at most 100 queries.
+When one run tests many gene lists, `--workers 4` fits up to four query models in parallel, and `--query-batch-size 20` keeps at most 20 queries' LD scores in memory at a time.
 Both options are explained in [partitioned heritability](partitioned-heritability.md#options-and-variations).
 
 ## Reading the results

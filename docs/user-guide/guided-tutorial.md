@@ -26,8 +26,6 @@ Measured run time and peak memory of each stage, with the 1000 Genomes Phase 3 E
 | `h2` or `rg` | under 1 min, 2.1 GiB | 15 min, 4 GB |
 | Baseline-plus-query LD scores and `partitioned-h2` | 48 min, 2.7 GiB (10 gene lists as query annotations) | 2 h, 8 GB |
 
-The R² matrix route used below was not timed.
-
 ## Before you begin
 
 Install LDSC3 as described in [installation](installation.md), then activate the environment:
@@ -37,23 +35,23 @@ conda activate ldsc3
 ```
 
 The example studies the trait `mdd2025`, with `scz2022` and `adhd2019` added for genetic correlation.
-It uses 1000 Genomes Phase 3 as the reference panel, `1000G_EUR_Phase3_baseline` as the baseline annotations, and four BED files (`Hippocampus_PP1.bed`, `Cerebellum_PC16.bed`, `Cerebellum_PP3.bed` and `Cerebellum_PP1.bed`) as the query annotations.
-All of these resources are under `ldsc3_test_bundle/resources/`; the raw summary statistics are not included, so replace each `/path/to/...` below with your own files.
+It uses 1000 Genomes Phase 3 as the reference panel, the baseline v1.2 annotations (`baseline.<chrom>.annot.gz`) as the baseline annotations, and four BED files (`Hippocampus_PP1.bed`, `Cerebellum_PC16.bed`, `Cerebellum_PP3.bed` and `Cerebellum_PP1.bed`) as the query annotations.
+LDSC3 does not ship these files; replace each `/path/to/...` below with the location of your own copy.
+The reference panel is the PLINK reference panel, one `.bed`/`.bim`/`.fam` set per chromosome named `1000G.EUR.QC.<chrom>`.
 
 Run every command below in one Bash session, starting with these variables:
 
 ```bash
-INPUT_ROOT="/path/to/ldsc3_test_bundle"
-OUTPUT_ROOT="${INPUT_ROOT}/tutorial_output"
+OUTPUT_ROOT="/path/to/tutorial_output"
 
-# Reference panel from 1000 Genomes Phase 3: an R² matrix, or the PLINK files it was built from.
-R2_MATRIX_DIR="${INPUT_ROOT}/resources/ldref/ldref_r2_1kgph3_1cM"
-PLINK_PREFIX="${INPUT_ROOT}/resources/1000G_EUR_Phase3_plink/1000G.EUR.QC."  # hg19
+# PLINK reference panel from 1000 Genomes Phase 3 EUR (hg19); the prefix ends before the chromosome number.
+PLINK_PREFIX="/path/to/1000G_EUR_Phase3_plink/1000G.EUR.QC."
 ```
 
 The tutorial uses two settings throughout:
 
 - the SNP identifier mode `chr_pos`, which identifies a SNP by chromosome and position without alleles (the package default is `chr_pos_allele_aware`);
+  if every input carries rsIDs, `--snp-identifier rsid` is an alternative that matches SNPs by rsID instead;
 - the genome build hg19 for every coordinate input.
 
 Every input you combine must use the same SNP identifier mode and genome build; see [SNP identity and genome build](concepts/snp-identity-and-genome-build.md).
@@ -122,13 +120,12 @@ LDSCORE_DIR="${OUTPUT_ROOT}/unpartitioned_ldscore"
 ldsc ldscore \
   --snp-identifier chr_pos \
   --genome-build hg19 \
-  --r2-matrix-dir "${R2_MATRIX_DIR}/hg19" \
+  --plink-prefix "${PLINK_PREFIX}" \
   --ld-wind-cm 1.0 \
   --output-dir "${LDSCORE_DIR}" \
   --overwrite
 ```
 
-To use the PLINK files instead of the R² matrix, replace `--r2-matrix-dir ...` with `--plink-prefix "${PLINK_PREFIX}"`.
 Without annotations, `ldscore` computes LD scores for one all-ones annotation named `base`.
 
 ```text
@@ -249,11 +246,23 @@ This analysis does not use the LD scores from Analysis 1.
 ### Step 1: compute LD scores with baseline and query annotations
 
 `ldsc ldscore` reads BED files directly, so no separate annotation step is needed.
+Each query BED file defines one query annotation: a SNP belongs to it when its position falls in one of the file's intervals.
+A BED file is plain text with no header and at least three tab-separated columns, chromosome, start and end, in zero-based half-open coordinates in the same genome build as the other inputs (hg19 here); extra columns are ignored:
+
+```text
+chr1	1000000	1250000
+chr1	3400000	3420000
+chr2	500000	620000
+```
+
+Keep only autosomes 1–22: `ldscore` stops with an error on lines for other chromosomes, such as `chrX`.
+See [BED intervals](../reference/formats/bed-intervals.md) for the full format.
+
 Put the query BED files in one directory and select them with a quoted glob:
 
 ```bash
-BASELINE_ANNOT_SOURCES="${INPUT_ROOT}/resources/1000G_EUR_Phase3_baseline/baseline.@.annot.gz"
-QUERY_BED_SOURCES="${INPUT_ROOT}/resources/example_raw_annot/*.bed"
+BASELINE_ANNOT_SOURCES="/path/to/baseline_v1.2/baseline.@.annot.gz"
+QUERY_BED_SOURCES="/path/to/query_beds/*.bed"
 PARTITIONED_LDSCORE_DIR="${OUTPUT_ROOT}/partitioned_ldscore"
 
 ldsc ldscore \
@@ -261,13 +270,12 @@ ldsc ldscore \
   --genome-build "hg19" \
   --baseline-annot-sources "${BASELINE_ANNOT_SOURCES}" \
   --query-annot-bed-sources "${QUERY_BED_SOURCES}" \
-  --r2-matrix-dir "${R2_MATRIX_DIR}/hg19" \
+  --plink-prefix "${PLINK_PREFIX}" \
   --ld-wind-cm 1.0 \
   --output-dir "${PARTITIONED_LDSCORE_DIR}" \
   --overwrite
 ```
 
-As in Analysis 1, `--plink-prefix "${PLINK_PREFIX}"` can replace `--r2-matrix-dir ...`.
 These LD scores can be reused for any trait.
 
 ```text
@@ -283,7 +291,31 @@ partitioned_ldscore/
 
 `diagnostics/query_annotation_status.tsv` records whether each query annotation was kept or skipped.
 With more than 100 query annotations, the query LD scores are split into numbered files; see [many query annotations and workers](workflows/ld-scores.md#many-query-annotations-and-workers).
-To use gene lists instead of BED files, see [cell-type enrichment](workflows/cell-type-enrichment.md).
+
+#### Gene lists as query annotations
+
+Query annotations can also be gene lists: plain-text files with one Ensembl gene ID or gene name per line and no header, each tested as a separate query.
+LDSC3 turns each gene into an interval from a gene coordinate file you supply, padded on each side; the command differs from the BED version only in its query options:
+
+```bash
+QUERY_GENE_LIST_SOURCES="/path/to/gene_lists/*.txt"
+GENE_COORDINATE_FILE="/path/to/gene-coordinates.hg19.tsv"
+
+ldsc ldscore \
+  --snp-identifier chr_pos \
+  --genome-build "hg19" \
+  --baseline-annot-sources "${BASELINE_ANNOT_SOURCES}" \
+  --query-annot-gene-list-sources "${QUERY_GENE_LIST_SOURCES}" \
+  --gene-coordinate-file "${GENE_COORDINATE_FILE}" \
+  --padding-bp 100000 \
+  --plink-prefix "${PLINK_PREFIX}" \
+  --ld-wind-cm 1.0 \
+  --output-dir "${PARTITIONED_LDSCORE_DIR}" \
+  --overwrite
+```
+
+The gene coordinate file must use the same genome build as the other inputs, and `--padding-bp 100000` adds 100 kb on each side of every gene.
+See [cell-type enrichment](workflows/cell-type-enrichment.md#route-b-one-gene-list-per-cell-type) for the full gene-list route, and [gene lists](../reference/formats/gene-lists.md) for the file formats.
 
 ### Step 2: estimate partitioned heritability
 

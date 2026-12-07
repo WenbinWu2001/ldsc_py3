@@ -1,6 +1,6 @@
 # Code Structure
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 This is the authoritative contributor entry for LDSC3.
 Start here to locate a change.
@@ -106,7 +106,7 @@ The lazily exported workflows in `ldsc/__init__.py` and the per-command modules 
 | `ldsc._runtime.worker_runtime`, `ldsc._runtime.serial_calculation` | fixed one-BLAS-thread worker policy, runtime verification, independent Arrow limits, and controlled standalone numerical calls |
 | `ldsc._genome.build_inference` | public `chr_pos` build and coordinate-basis inference helpers |
 | `ldsc._genome.build_policy`, `ldsc._genome.build_inspection` | the build policy workflows apply to their inputs and read-only build inspection of saved artifacts (`infer-genome-build`) |
-| `ldsc._genome.build_evidence` | build-evidence readers that the build policy and build inspection share: chunked table reads, delimiter and `# ldsc:` comment sniffing of user-supplied text tables, the bounded per-chromosome coordinate sampler, and R² matrix file and build-child discovery |
+| `ldsc._genome.build_evidence` | build-evidence readers that the build policy and build inspection share: chunked table reads, delimiter and `# ldsc:` comment sniffing of user-supplied text tables, the per-chromosome filter that keeps the coordinate rows at positions of the packaged inference reference, and R² matrix file and build-child discovery |
 | `ldsc._genome.liftover` | liftover mechanics shared by munging and R² matrix building: hg19/hg38 chain-file translation, drop-all coordinate collision helpers, and readable drop reports |
 | `ldsc._genome.hm3` | public packaged curated HM3 map loader and installed map path helper for workflow internals |
 | `tools/hm3/build_hm3_chr_pos_reference.py` | maintenance tool (outside the package) that rebuilds the compact HM3 coordinate reference used by genome-build inference |
@@ -141,7 +141,7 @@ The lazily exported workflows in `ldsc/__init__.py` and the per-command modules 
 | `ldsc._sumstats.munger` | raw-summary-statistics CLI/API orchestration (`SumstatsMunger`), the `--infer-only` and `infer_raw_sumstats()` reports rendered from the munging plan, diagnostics under `diagnostics/`, and the run summary |
 | `ldsc._sumstats.table` | the munged artifact: `SumstatsTable`, `load_sumstats()` for munged Parquet and legacy `.sumstats(.gz)` files, and the `ldsc:*` Parquet footer codec; regression imports it without the munging workflow |
 | `ldsc._sumstats.outputs` | `curated_sumstats_frame()`, the one output frame of a run (fixed columns, canonical `CHR` labels, genomic row order) that the returned `SumstatsTable` and both data files hold; `SumstatsDirectoryWriter`: the owned munging output family (`artifact_family()`), staged Parquet and `.sumstats.gz` writing with chromosome row groups, and the dropped-SNP table |
-| `ldsc._sumstats.munge_input` | private workflow helper for the munging plan (`resolve_munge_plan`, `MungePlan`): build and liftover option checks (`resolve_source_config`), raw schema, DANER/sample-size settings, the keep-list path, `INC_ALLELE`/`DEC_ALLELE` orientation, bounded source-build evidence and the liftover request; `prepare_munge_input` raises the munging plan's problems and loads the keep-list into `ResolvedMungeInput`, reading the packaged HM3 map once for HM3 quick liftover |
+| `ldsc._sumstats.munge_input` | private workflow helper for the munging plan (`resolve_munge_plan`, `MungePlan`): build and liftover option checks (`resolve_source_config`), raw schema, DANER/sample-size settings, the keep-list path, `INC_ALLELE`/`DEC_ALLELE` orientation, source-build evidence and the liftover request; `prepare_munge_input` raises the munging plan's problems and loads the keep-list into `ResolvedMungeInput`, reading the packaged HM3 map once for HM3 quick liftover |
 | `ldsc._sumstats.munge_kernel` | the raw reader `read_raw_sumstats` that the munging plan shares, chunk QC and restriction (including the rsID-family drop of unsupported `CHR` labels), whole-table N and sign conversion, resolved liftover, global identity cleanup and the stops when a stage retains no row; returns `MungeResult` with counts and provenance |
 | `ldsc._sumstats.liftover` | summary-statistics liftover: `SumstatsLiftoverRequest`, HM3 quick liftover, the chain applier, liftover drop rows and the all-rows-dropped error |
 | `ldsc._ldscore.compute` | LD-score math over a `PreparedChromosome`: `compute_chromosome`, R² pair streaming, PLINK block sums (`ld_scores_from_genotypes`), the float64 `ProjectionAccumulator`, counts and the regression-SNP mask; no legacy artifact emitters |

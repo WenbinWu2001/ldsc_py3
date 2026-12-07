@@ -987,9 +987,9 @@ def _infer(
 ) -> tuple[munge_input.MungePlan, RawSumstatsInference]:
     """Resolve the run's munging plan for ``config`` and report it, as ``--infer-only`` and :func:`infer_raw_sumstats` do.
 
-    ``logger`` receives the source-build check's report; the CLI keeps it, so
-    its console shows a failed check as the run's does, and the Python preview
-    passes ``None``.
+    ``logger`` receives the source-build check's records, such as its zero-based
+    conversion warning; the Python preview passes ``None``. A failed check is
+    reported once, in the preview's notes.
     """
     plan = munge_input.resolve_munge_plan(
         config, munge_input.resolve_source_config(config, global_config), logger=logger,

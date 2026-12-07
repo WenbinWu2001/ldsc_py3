@@ -109,7 +109,26 @@ class GenomeBuildInferenceTest(unittest.TestCase):
             "hg38/1-based=125/250 (50.0%), hg38/0-based=0/250 (0.0%)",
             message,
         )
-        self.assertIn("below the 99% confidence threshold", message)
+        self.assertIn("below the 98% confidence threshold", message)
+
+    def test_support_of_at_least_98_percent_infers_the_best_hypothesis(self):
+        # Dense inputs leave about 1% chance matches on other hypotheses (98.0-99.8% support measured on
+        # full imputed GWAS files and the 1000 Genomes EUR panel), so 98% support is the accepted minimum.
+        module = _load_module(self)
+        reference = _build_reference_table()
+        for n_true, inferred in ((245, True), (244, False)):
+            raw = pd.DataFrame({
+                "CHR": ["1"] * len(reference),
+                "POS": reference["hg19_POS"].tolist()[:n_true] + reference["hg38_POS"].tolist()[n_true:],
+            })
+            with self.subTest(support=f"{n_true}/250"):
+                if inferred:
+                    result = module.infer_chr_pos_build(raw, context="unit-dense", reference_table=reference)
+                    self.assertEqual((result.genome_build, result.coordinate_basis), ("hg19", "1-based"))
+                    self.assertEqual(result.match_counts["hg19_1based"], n_true)
+                else:
+                    with self.assertRaisesRegex(LDSCInputError, "below the 98% confidence threshold"):
+                        module.infer_chr_pos_build(raw, context="unit-dense", reference_table=reference)
 
     def test_resolve_chr_pos_table_reports_auto_inference_cause_fix_and_reference(self):
         module = _load_module(self)

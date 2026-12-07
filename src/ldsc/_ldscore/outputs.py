@@ -25,7 +25,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .._annotation.query_outcomes import log_gene_catalog_issues
+from .._annotation.query_outcomes import log_gene_catalog_issues, query_status_frame
 from .._annotation.semantics import require_unique_annotation_names
 from .._runtime.scratch import TsvDiagnostics
 from .._core.row_alignment import first_identity_mismatch
@@ -176,9 +176,6 @@ def _require_baseline_rows(baseline: pd.DataFrame, frame: pd.DataFrame, identity
             "(reference panel, annotations or SNP restriction) changed while the run was in progress, so a "
             "later query batch selected different SNPs. Rerun with unchanged inputs."
         )
-
-
-QUERY_STATUS_COLUMNS = ["query", "source", "input_type", "status", "reason", "n_annotation_snps", "details"]
 
 
 def common_count_config(common_maf_min: float) -> dict[str, Any]:
@@ -663,9 +660,7 @@ class LDScoreDirectoryWriter:
             result.input_issues.to_csv(paths["input_issues"], sep="\t", index=False, na_rep="")
         if "query_status" in paths:
             paths["query_status"].parent.mkdir(parents=True, exist_ok=True)
-            pd.DataFrame([record.as_dict() for record in result.query_statuses], columns=QUERY_STATUS_COLUMNS).to_csv(
-                paths["query_status"], sep="\t", index=False, na_rep=""
-            )
+            query_status_frame(result.query_statuses).to_csv(paths["query_status"], sep="\t", index=False, na_rep="")
         if result.gene_list_batch is not None:
             LDScoreDirectoryWriter._write_gene_list_diagnostic_files(result.gene_list_batch, paths)
         elif "gene_catalog_issues" in paths:

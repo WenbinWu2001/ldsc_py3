@@ -1,6 +1,6 @@
 # Artifact Metadata Field Inventory
 
-Last updated on: 2026-12-01
+Last updated on: 2026-12-07
 
 Munged data filenames use the filesystem-safe trait label when supplied: `<trait>.parquet` and optional `<trait>.sumstats.gz`. The `sumstats.parquet` and `sumstats.gz` names below describe runs without a trait label. See [munging output artifacts](../munge-sumstats.md#output-artifacts) for naming and overwrite rules.
 
@@ -300,7 +300,8 @@ Converted suites use the same canonical directory layout.
 Their workflow log is `diagnostics/convert-legacy-ldscores.log` and their always-written issue audit is `diagnostics/conversion_issues.tsv.gz`; they do not also claim a native `diagnostics/ldscore.log`.
 
 `diagnostics/query_annotation_status.tsv` has fixed columns `query`, `source`,
-`input_type`, `status`, `reason`, `n_annotation_snps`, and `details`.
+`input_type`, `status`, `reason`, `n_annotation_snps`, `n_non_autosomal_lines`, and `details`.
+`n_non_autosomal_lines` counts the BED lines on chromosomes X, Y, M and MT that `ldscore` skipped and is blank for gene lists and in `annotate` ([BED input format](bed-intervals.md#lines-on-chromosomes-x-y-m-and-mt)).
 `diagnostics/gene_list_audit.tsv.gz` is row-complete and
 `diagnostics/gene_list_resolution_summary.tsv` has one row per focal/control
 source. Their fixed schemas and null rules are documented in

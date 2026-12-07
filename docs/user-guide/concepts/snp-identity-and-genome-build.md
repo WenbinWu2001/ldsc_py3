@@ -1,6 +1,6 @@
 # SNP identity and genome build
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 Every command that matches SNPs across files uses one SNP identifier mode, and every command that reads positions uses one genome build.
 Choose both once, before you munge summary statistics or compute LD scores, and use the same choice for every input of an analysis.
@@ -35,7 +35,7 @@ It does not replace the checks that each workflow runs; see the [inspection cont
 
 ## Genome-build inference, checking, and overrides
 
-With `--genome-build auto` (`--source-genome-build auto` for `build-r2-matrix` and `munge-sumstats`), each command reads build metadata where inputs have it and infers the build from a bounded sample of positions where they do not.
+With `--genome-build auto` (`--source-genome-build auto` for `build-r2-matrix` and `munge-sumstats`), each command reads build metadata where inputs have it and infers the build where they do not, by comparing every position with the positions of packaged HapMap3 SNPs in hg19 and hg38.
 A concrete `hg19` or `hg38` must agree with every input that declares a build; it labels unlabeled inputs but never converts coordinates.
 Coordinate-family munging also needs `--output-genome-build`, and indexed LD scoring inherits the index's stored build.
 Inputs that disagree stop the run before computation, with every checked input grouped by build in one error.

@@ -45,6 +45,7 @@ chr1	5000	5400
 - Use intervals in the same genome build as the annotation SNP grid.
 - Each file's name without its final extension becomes the query annotation name, so names must be unique and must not equal a baseline column; `enhancers.bed.gz` becomes `enhancers.bed`.
 - Plain text and gzip are accepted; comment, `track`, `browser` and one leading header line are skipped.
+- Chromosome labels must be 1–22, X, Y, M or MT; `ldscore` skips and counts the lines on X, Y, M and MT, while `annotate` keeps them for grid rows on those chromosomes.
 - `--padding-bp` adds the same number of base pairs to both ends of every interval in the run; keep it at 0 when the intervals already contain the padding you want.
 
 Text BED files are different from the binary PLINK `.bed` genotype files.

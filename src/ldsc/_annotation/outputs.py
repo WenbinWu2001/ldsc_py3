@@ -18,6 +18,7 @@ import pyarrow.csv as pacsv
 from .._runtime.artifacts import ArtifactFamily, atomic_write_json, declare_artifacts
 from .._runtime.paths import remove_output_artifacts
 from ..errors import LDSCInputError
+from .query_outcomes import query_status_frame
 
 # Level 6 compresses annotation text several times faster than level 9, the gzip.open default, for slightly larger files.
 _GZIP_LEVEL = 6
@@ -96,8 +97,7 @@ class AnnotationDirectoryWriter:
             batch.summary.to_csv(paths['gene_list_resolution_summary'], sep='\t', index=False, na_rep='')
         if statuses is not None:
             paths['query_annotation_status'] = root / 'query_annotation_status.tsv'
-            columns = ['query', 'source', 'input_type', 'status', 'reason', 'n_annotation_snps', 'details']
-            pd.DataFrame([item.as_dict() for item in statuses], columns=columns).to_csv(paths['query_annotation_status'], sep='\t', index=False, na_rep='')
+            query_status_frame(statuses).to_csv(paths['query_annotation_status'], sep='\t', index=False, na_rep='')
         if drops is not None:
             paths['dropped_snps'] = root / 'dropped_snps' / 'dropped.tsv.gz'
             drops.write_to(paths['dropped_snps'])

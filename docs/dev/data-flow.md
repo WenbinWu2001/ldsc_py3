@@ -1,6 +1,6 @@
 # Data Flow
 
-Last updated on: 2026-12-01
+Last updated on: 2026-12-07
 
 Examples below use the munged file names written without a trait label (`sumstats.parquet`, `sumstats.gz`); naming rules are in [artifact metadata](../reference/formats/artifact-metadata.md).
 
@@ -350,7 +350,7 @@ flowchart LR
 | annotation overlap matrix | `row_annotation col_annotation overlap_all_snps overlap_common_snps`<br/>`base enhancer_A 9000 7500` | `ldscore.overlap.parquet` inside `output_dir`; long-form `AᵀA` baseline-rows block + query self-overlaps; consumed by `partitioned-h2` |
 | metadata | JSON metadata with files, columns, counts, chromosomes, config, row counts, and row-group metadata | `metadata.json` inside `output_dir`; consumed by downstream regression |
 | workflow log | plain-text lifecycle and package records | `diagnostics/ldscore.log` inside `output_dir`; not included in `LDScoreResult.output_paths` |
-| query status | `query source input_type status reason n_annotation_snps details` | `diagnostics/query_annotation_status.tsv`; written for BED/gene-list runs, including skipped inputs |
+| query status | `query source input_type status reason n_annotation_snps n_non_autosomal_lines details` | `diagnostics/query_annotation_status.tsv`; written for BED/gene-list runs, including skipped inputs |
 | gene-list audit | every nonblank query/control row and its disposition | `diagnostics/gene_list_audit.tsv.gz` |
 | gene-list source summary | submitted/resolved/rejected/support counts for every source | `diagnostics/gene_list_resolution_summary.tsv` |
 | gene coordinate catalog issues | one row per catalog defect with its catalog line, field, reason, observed value, and repair | `diagnostics/gene_catalog_issues.tsv`; written for direct gene-list runs whose catalog has defects, with every defect when a structurally invalid catalog stops the run before any LD score is computed |
@@ -421,7 +421,7 @@ output directory, and prints missing fields plus exact repair suggestions.
 When the request selects HM3 quick liftover, `prepare_munge_input()` loads the packaged HM3 map once and derives both the keep-list and the liftover position lookup from it.
 The kernel returns a `MungeResult` with parsed row counts, exclusive per-stage drop counts, coordinate provenance and separate identity/liftover drop records.
 Row counting occurs during chunk parsing; there is no post-run full-file count pass.
-Source-build inference uses the shared bounded coordinate evidence reader before chunk QC, including when those informative rows will later be filtered out; it reads the raw file through `_sumstats.munge_kernel.read_raw_sumstats()`, the reader of the munging pass, so both parse the same values.
+Source-build inference uses the shared coordinate evidence reader, which scans every row and keeps only the positions of the packaged inference reference, before chunk QC, including when those informative rows will later be filtered out; it reads the raw file through `_sumstats.munge_kernel.read_raw_sumstats()`, the reader of the munging pass, so both parse the same values.
 
 Default output is `sumstats.parquet`; `--output-format tsv.gz` or `both`
 also supports the legacy `sumstats.gz` artifact. With overwrite

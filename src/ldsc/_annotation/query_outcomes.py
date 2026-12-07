@@ -31,6 +31,9 @@ _QUERY_REASON_EXPLANATIONS = {
     "zero_variance_ld_scores": "the LD scores are constant on the SNP rows used for regression",
     "empty_input": "the BED file contains no intervals",
 }
+# Column order of diagnostics/query_annotation_status.tsv, written by both annotate and ldscore.
+QUERY_STATUS_COLUMNS = ["query", "source", "input_type", "status", "reason", "n_annotation_snps",
+                        "n_non_autosomal_lines", "details"]
 # Successful-run notice wording: checks performed and where skipped queries are omitted.
 _NOTICE_WORDING = {
     "ldscore": ("Gene-list SNP-support and LD-score checks", "LD-score outputs"),
@@ -40,7 +43,12 @@ _NOTICE_WORDING = {
 
 @dataclass(frozen=True)
 class QueryAnnotationStatus:
-    """Status of one requested BED or gene-list query annotation."""
+    """Status of one requested BED or gene-list query annotation.
+
+    ``n_non_autosomal_lines`` is the number of BED lines on chromosomes
+    outside autosomes 1-22 that ``ldscore`` skipped; it is ``None`` for gene
+    lists and for commands that keep those lines.
+    """
 
     query: str
     source: str
@@ -49,6 +57,7 @@ class QueryAnnotationStatus:
     reason: str = ""
     n_annotation_snps: float | None = None
     details: str | None = None
+    n_non_autosomal_lines: int | None = None
 
     def updated(self, **changes: Any) -> "QueryAnnotationStatus":
         """Return a copy with final workflow status fields replaced."""
@@ -57,6 +66,16 @@ class QueryAnnotationStatus:
     def as_dict(self) -> dict[str, Any]:
         """Return the fixed query-status manifest row schema: the fields in declaration order."""
         return asdict(self)
+
+
+def query_status_frame(statuses: Sequence[QueryAnnotationStatus]) -> pd.DataFrame:
+    """Return the rows of ``diagnostics/query_annotation_status.tsv`` in ``QUERY_STATUS_COLUMNS`` order.
+
+    ``n_non_autosomal_lines`` is a nullable integer column, so rows without
+    a count are written blank rather than turning the counts into floats.
+    """
+    frame = pd.DataFrame([status.as_dict() for status in statuses], columns=QUERY_STATUS_COLUMNS)
+    return frame.astype({"n_non_autosomal_lines": "Int64"})
 
 
 def gene_query_statuses(batch):
@@ -405,6 +424,24 @@ def bed_query_notice(statuses: Sequence[QueryAnnotationStatus], *, command: str)
         f"{_NOTICE_WORDING[command][1]}: {outcomes}"
         + (f", plus {extra} more" if extra else "")
         + f". Reasons: {reasons}. See diagnostics/query_annotation_status.tsv."
+    )
+
+
+def non_autosomal_bed_notice(statuses: Sequence[QueryAnnotationStatus]) -> str | None:
+    """Return the successful-run notice for BED lines skipped outside autosomes 1-22, or ``None``."""
+    bed = [status for status in statuses if status.input_type == "bed"]
+    affected = [status for status in bed if status.n_non_autosomal_lines]
+    if not affected:
+        return None
+    counts = ", ".join(f"{status.query} ({status.n_non_autosomal_lines})" for status in affected[:MAX_CONSOLE_GENE_ISSUES])
+    extra = max(0, len(affected) - MAX_CONSOLE_GENE_ISSUES)
+    total = sum(status.n_non_autosomal_lines for status in affected)
+    return (
+        f"{total} BED line(s) on chromosomes outside autosomes 1-22 were skipped in {len(affected)} of "
+        f"{len(bed)} BED query annotation(s): {counts}"
+        + (f", plus {extra} more" if extra else "")
+        + ". Query annotations cover autosomes 1-22 only, so these lines change no LD score. "
+        "See the n_non_autosomal_lines column of diagnostics/query_annotation_status.tsv."
     )
 
 

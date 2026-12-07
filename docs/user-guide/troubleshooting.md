@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 This reference expands run-aborting `ldsc` errors with at least three distinct plausible causes, following the [current logging and error-message guide](../dev/design/logging.md#diagnostics-and-troubleshooting).
 It also retains guidance for failed-run artifacts, documented query omissions, and cleanup warnings that users need to interpret.
@@ -129,20 +129,21 @@ Markers, logs, audits, and scientific outputs use the same expanded destination.
 
 ### Common: genome build could not be inferred
 
-**Symptom:** `Could not infer genome build for <context>...`
+**Symptom:** `Could not infer genome build for <context>...`, or a line under `unresolved` in a [genome-build consistency report](#common-genome-build-consistency-check-failed) that reads `too few informative HM3 matches` or `below the 98% support threshold`.
 
 **Likely causes & how to check** (most probable first):
 
 | # | Likely cause | How to check |
 |---|--------------|--------------|
-| 1 | The CHR/POS input has too little overlap with HapMap3 reference SNPs | Count matched/reference-like variants; small custom SNP lists often cannot infer a build |
+| 1 | Too few rows sit at the positions of the packaged inference reference, as in a short SNP list or a file that covers a small region | The message reports how many informative HM3 matches were found; inference needs at least 200, and workflow build checks count them for each chromosome separately. Count the rows of each chromosome in the file |
 | 2 | The input coordinates are from another genome build or a custom reference | Inspect several known SNP coordinates against hg19/hg38 in a genome browser or source metadata |
 | 3 | CHR/POS columns were parsed from the wrong columns or wrong delimiter | Print the header and first rows; confirm `CHR` and `POS` values look like chromosome labels and base-pair positions |
 | 4 | Coordinates are mixed across builds or coordinate bases | Check whether some rows match hg19 and others match hg38/0-based positions |
-| 5 | A dense input (for example a full imputed GWAS or 1000 Genomes panel) has chance coordinate coincidences with the wrong hypotheses | Read the `Hypothesis support` list in the error, as described below |
+| 5 | An input denser than a full imputed GWAS or the 1000 Genomes EUR panel, such as an unfiltered sequencing call set, has enough chance coordinate coincidences with the wrong hypotheses to keep the true hypothesis below 98% | Read the `Hypothesis support` list in the error, as described below |
 
-**Reading the hypothesis support:** when the best hypothesis falls below the 99% threshold, the error lists matched counts and fractions for all four genome build and coordinate-basis hypotheses (`hg19/1-based`, `hg19/0-based`, `hg38/1-based`, `hg38/0-based`).
-If one hypothesis is just below 99% and the remainder is spread thinly across the other three (for example 98.8%, 0.4%, 0.5%, 0.3%), the shortfall is most likely chance coordinate coincidences in a dense input, and the best hypothesis is likely the true genome build.
+**Reading the hypothesis support:** when the best hypothesis falls below the 98% threshold, the error or report line lists matched counts and fractions for all four genome build and coordinate-basis hypotheses (`hg19/1-based`, `hg19/0-based`, `hg38/1-based`, `hg38/0-based`).
+If one hypothesis is just below 98% and the remainder is spread thinly across the other three (for example 97.6%, 0.7%, 0.9%, 0.8%), the shortfall is most likely chance coordinate coincidences in a dense input, and the best hypothesis is likely the true genome build.
+Full imputed GWAS files and the 1000 Genomes EUR panel typically leave about 1% of the support spread this way.
 If a second hypothesis carries substantial support (for example 60% and 40%), the file most likely mixes genome builds or coordinate bases, or was assembled from differently built sources.
 In either case, confirm the genome build from the source metadata before declaring it.
 
@@ -150,6 +151,7 @@ In either case, confirm the genome build from the source metadata before declari
 
 1. If the input build is known, declare it with the option for that command.
    Use `--source-genome-build hg19` or `hg38` for coordinate-based `munge-sumstats` inputs and `build-r2-matrix` source panels; use `--genome-build hg19` or `hg38` for `annotate` and direct `ldscore`.
+   To find the build, read the file's own metadata, such as a header line `##genomeReference="GRCh37"`, or the README or download page of its source; GRCh37 is hg19 and GRCh38 is hg38.
    Do not guess a build solely to pass validation.
 2. Fix column mapping or delimiter issues before retrying automatic inference.
 3. Rebuild the input so all CHR/POS rows use one genome build and one coordinate basis.
@@ -163,33 +165,39 @@ The workflow examines all relevant inputs before raising a consistency error and
 
 ```text
 Genome-build consistency check failed for ldscore.
-
 Build evidence across inputs:
   hg19:
-    --plink-prefix: panel/chr1.bim (coordinate inference)
-    --baseline-annot-sources: annotations/base.1.annot.gz (coordinate inference)
+    --plink-prefix: panel/chr1.bim [chr1] (coordinate inference; 1000 informative HM3 matches; 1-based)
+    --baseline-annot-sources: annotations/base.1.annot.gz [chr1] (coordinate inference; 1000 informative HM3 matches; 1-based)
   hg38:
-    --baseline-annot-sources: annotations/base.2.annot.gz (coordinate inference)
+    --baseline-annot-sources: annotations/base.2.annot.gz [chr2] (coordinate inference; 1000 informative HM3 matches; 1-based)
+  either build:
+    none
   unresolved:
-    --regr-snps-file: keep.tsv (too few informative coordinates)
+    --regr-snps-file: keep.tsv [chr1] (too few informative HM3 matches: 40; at least 200 required)
   unchecked:
     --query-annot-bed-sources: regions.bed (ordinary BED; inherits workflow build)
-
-The reference input and baseline annotation shards contain conflicting
-hg19/hg38 build evidence. The build of keep.tsv could not be resolved.
-regions.bed was not independently checked and does not establish a build.
-
-Check the listed inputs and ensure their coordinates use a consistent build.
-For verified unlabeled inputs, specify --genome-build hg19 or --genome-build hg38.
-Explicit builds cannot override conflicting declarations. Supply matching coordinates,
-correct erroneous metadata only after verification, or convert coordinates explicitly.
+Conflicting genome-build evidence: inputs identify both hg19 and hg38.
+The genome build could not be inferred or resolved for every required coordinate input.
+Provide inputs with matching coordinates, correct erroneous build metadata only after verifying the coordinates, or perform an explicit liftover before this stage.
 No coordinates or build labels were changed.
+For unlabeled inputs with a verified build, specify --genome-build hg19 or --genome-build hg38; this cannot override conflicting declarations.
+See https://wenbinwu2001.github.io/ldsc_py3/user-guide/troubleshooting.html#common-genome-build-consistency-check-failed.
 ```
 
+Here the panel and the first baseline annotation shard are hg19, the second shard is hg38, `keep.tsv` has too few rows for inference, and `regions.bed` was not checked.
+An `unresolved` line that reports too few informative HM3 matches or support below the 98% threshold means that coordinate inference failed for that input; see [genome build could not be inferred](#common-genome-build-could-not-be-inferred) for its causes and remedies.
+Coordinate inference runs on each chromosome of a file.
+The chromosomes of one file that share an outcome are listed on one line, such as `raw.tsv [chr1-22]`; a range such as `at most 10 per chromosome` or `909-1000 informative HM3 matches` summarizes their counts.
+A chromosome below the 98% support threshold keeps its own line with its hypothesis support.
+The workflow log in the output directory's `diagnostics/` folder repeats the report with one line per chromosome.
+An input that offers both builds, such as the packaged HM3 map with its `hg19_POS` and `hg38_POS` columns or an R2 matrix directory with `hg19/` and `hg38/` children, is listed under `either build`; it follows the resolved build and does not establish one.
 The same input flag can appear in multiple groups when its files disagree.
 Actual reports identify the files and evidence found in that run, explain each unresolved input, and include matching inputs as well as conflicting ones.
 Metadata declarations must be labeled as declarations rather than coordinate inference.
 An unchecked ordinary BED file is allowed to inherit a successfully resolved workflow build; the unchecked label is not itself an error.
+Likewise, a chromosome that the packaged inference reference does not cover, such as X, Y or the mitochondrial chromosome, is listed as `unchecked` with the reason "not covered by the packaged HM3 inference SNPs; uses the workflow build" and takes the build resolved from the input's other chromosomes.
+An input with rows only on such chromosomes has no checked evidence; declare its verified build with the command's build option.
 A generic coordinate keep-list that lacks sufficient inference evidence is an error under `auto`, even if all resolved inputs agree; it does not inherit their build.
 rsID-only keep-lists used for rsID filtering need no build validation and can be listed as `unchecked` with the reason "rsID filtering; no coordinate build required".
 Valid build metadata and matching build-specific position columns supply build evidence without coordinate re-inference.
@@ -209,26 +217,31 @@ For the full distinction between rsID filtering, declared coordinates, and gener
 
 ```text
 Genome-build consistency check failed for ldscore.
-
 Build evidence across inputs:
   hg19:
-    --plink-prefix: panel/chr1.bim (coordinate inference)
-  hg38: none
+    --plink-prefix: panel/chr1.bim [chr1] (coordinate inference; 1000 informative HM3 matches; 1-based)
+  hg38:
+    none
+  either build:
+    none
   unresolved:
-    --regr-snps-file: keep.tsv (40 informative HM3 matches; at least 200 required)
-  unchecked: none
-
-The generic CHR/POS keep-list keep.tsv could not be assigned a genome build.
-The reference panel's build does not establish the keep-list's build.
-Check that the keep-list coordinates use the intended workflow build, then
-explicitly specify --genome-build hg19 or --genome-build hg38 for this run.
-The explicit declaration is authoritative and does not convert coordinates.
+    --regr-snps-file: keep.tsv [chr1] (too few informative HM3 matches: 40; at least 200 required)
+  unchecked:
+    none
+The genome build could not be inferred or resolved for every required coordinate input.
+Provide inputs with matching coordinates, correct erroneous build metadata only after verifying the coordinates, or perform an explicit liftover before this stage.
+No coordinates or build labels were changed.
+For unlabeled inputs with a verified build, specify --genome-build hg19 or --genome-build hg38; this cannot override conflicting declarations.
+See https://wenbinwu2001.github.io/ldsc_py3/user-guide/troubleshooting.html#common-genome-build-consistency-check-failed.
 ```
+
+The reference panel's build does not establish the keep-list's build.
+Check that the keep-list coordinates use the intended workflow build, then specify `--genome-build hg19` or `--genome-build hg38` for this run; the declaration is authoritative and does not convert coordinates.
 
 The error and workflow log must identify the actual keep-list flag, file, and reason inference failed, with all other inputs included in the grouped report.
 The explicit build option allows the user to declare a known build for a small coordinate list without supplying additional inference evidence.
 For panel building or munging, replace the example override with the command's existing `--source-genome-build` option.
-Inference uses bounded samples from every relevant file/chromosome and retains the existing confidence criteria; an exhaustive coordinate scan is not required.
+Inference examines every row of every relevant file/chromosome, keeps only the rows at positions of the packaged inference reference, and retains the existing confidence criteria.
 
 ### Common: LDSC3 artifact schema or provenance is incompatible
 
@@ -718,7 +731,6 @@ repair steps, see [Gene-list diagnostics and repair](../reference/results/gene-l
 Read `diagnostics/input_issues.tsv` and `diagnostics/chromosome_scope.json`. For gene lists, inspect `coverage_status`, `selected_genes`, `covered_genes`, `missing_chromosomes`, and `uncovered_gene_ids` in `gene_list_resolution_summary.tsv`; audit rows with `coverage_status == 'uncovered'` identify affected input lines. Fix every reported issue before rerunning with `--overwrite`.
 
 - Missing, unreadable, malformed, or mismatched PLINK trio / R²-sidecar / baseline inputs: restore valid matched artifacts. `@` requires every autosome 1–22. All safely discoverable independent issues are reported at the current gate.
-- BED query lines on chromosomes outside autosomes 1–22 (for example X, Y, M or MT): LD scores for query annotations use autosomes 1–22 only, so remove those lines from each listed BED file. `diagnostics/input_issues.tsv` has one `non_autosomal_chromosomes` row per BED file, with the chromosomes in `chrom` and the line counts in `details`; `chrX` and `X` lines both count as `X`.
 - If a chromosome subset was intended, use quoted `*` patterns or exact paths selecting matching baseline and PLINK chromosome sets, for example `"baseline.*.annot.gz"` and `"panel.*"`. Use `*` to select available files without declaring a complete 1-22 suite. Check the matched files and their contents; a broad wildcard can select unintended chromosomes. For a full-suite run, restore missing files instead of narrowing the declaration. `--r2-matrix-dir` takes a literal directory containing the matching chromosome set, not a glob.
 - Baseline/reference chromosome-set disagreement: supply exactly matching validated sets. Glob matches are authoritative; filenames do not establish content. A missing file may be undetectable when the remaining groups consistently cover the same subset.
 - Incomplete focal/control coverage: supply matching inputs covering every selected gene, or deliberately revise the lists. Neither `resolved-only` nor chromosome-subset inputs authorize dropping cross-chromosome genes or pathways.

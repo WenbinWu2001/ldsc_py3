@@ -31,7 +31,7 @@ def inspect(args, config, tmp_path, *, bed_paths=()):
                                         query_annot_sources=args.query_annot_sources or ())
     paths, declared, issues = resolve_annotation_inputs(args.baseline_annot_sources)
     with ScratchWorkspace(tmp_path) as workspace:
-        bed_sources = prepare_bed_queries(list(bed_paths), workspace)
+        bed_sources = prepare_bed_queries(list(bed_paths), workspace, autosomes_only=True)
         try:
             prepared = prepare_annotation_sources(workspace, paths, [], mode=config.snp_identifier,
                                                   declared_chromosomes=declared, input_issues=issues,
@@ -65,45 +65,20 @@ def write_beds(directory):
     return str(directory / "*.bed")
 
 
-def non_autosomal_issues(issues):
-    flagged = issues.loc[issues.reason.eq("non_autosomal_chromosomes")]
-    return {Path(row.source).name: row for row in flagged.itertuples(index=False)}
+def test_bed_lines_outside_autosomes_are_counted_not_reported_as_input_issues(tmp_path):
+    from ldsc._annotation.interval_queries import prepare_bed_queries
+    from ldsc._runtime.scratch import ScratchWorkspace
 
-
-def check_non_autosomal_issues(issues):
-    flagged = non_autosomal_issues(issues)
-    assert sorted(flagged) == ["a.bed", "b.bed"]
-    assert flagged["a.bed"].chrom == "X"
-    assert "2 lines" in flagged["a.bed"].details and "X (2)" in flagged["a.bed"].details
-    assert flagged["b.bed"].chrom == "Y,MT,M"
-    assert "3 lines" in flagged["b.bed"].details and "Y (1), MT (1), M (1)" in flagged["b.bed"].details
-    for row in flagged.values():
-        assert "remove" in row.details.lower() and "remove" in row.repair.lower()
-    assert not issues.reason.eq("incomplete_chromosome_coverage").any()
-
-
-def test_prepared_bed_sources_report_lines_outside_autosomes(tmp_path):
     args = write_inputs(tmp_path)
     write_beds(tmp_path / "beds")
-    result = inspect(args, GlobalConfig(snp_identifier="chr_pos", genome_build="hg19"), tmp_path,
-                     bed_paths=sorted(Path(tmp_path / "beds").glob("*.bed")))
-    check_non_autosomal_issues(result.issues)
-
-
-def test_ldscore_stops_before_computation_on_bed_lines_outside_autosomes(tmp_path):
-    args = write_inputs(tmp_path)
-    beds = write_beds(tmp_path / "beds")
-    output = tmp_path / "out"
-    with pytest.raises(LDSCInputError) as caught:
-        cli.main(["ldscore", "--plink-prefix", args.plink_prefix, "--baseline-annot-sources", args.baseline_annot_sources,
-                  "--query-annot-bed-sources", beds, "--snp-identifier", "chr_pos", "--genome-build", "hg19",
-                  "--ld-wind-snps", "1", "--output-dir", str(output)])
-    message = str(caught.value)
-    for expected in ("a.bed", "b.bed", "X (2)", "Y (1), MT (1), M (1)", "outside autosomes 1-22", "Remove these lines"):
-        assert expected in message
-    issues = pd.read_csv(output / "diagnostics" / "input_issues.tsv", sep="\t")
-    assert sorted(non_autosomal_issues(issues)) == ["a.bed", "b.bed"]
-    assert not (output / "metadata.json").exists()
+    bed_paths = sorted(Path(tmp_path / "beds").glob("*.bed"))
+    result = inspect(args, GlobalConfig(snp_identifier="chr_pos", genome_build="hg19"), tmp_path, bed_paths=bed_paths)
+    assert result.issues.empty
+    assert result.scope["chromosomes"] == ["22"]
+    with ScratchWorkspace(tmp_path / "count") as workspace:
+        sources = prepare_bed_queries(bed_paths, workspace, autosomes_only=True)
+        assert {source.source: (sorted(source.shards), source.n_intervals, source.n_non_autosomal_lines)
+                for source in sources} == {"a.bed": (["22"], 1, 2), "b.bed": (["22"], 1, 3), "c.bed": (["22"], 1, 0)}
 
 
 def test_exact_and_glob_scope_comes_from_contents(tmp_path):

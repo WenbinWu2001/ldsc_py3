@@ -1,6 +1,6 @@
 # Gene-list diagnostics and repair
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 This guide is the detailed reference for diagnosing direct and indexed
 gene-list `ldscore` runs. The design assumes that users do not inspect a file
@@ -182,6 +182,7 @@ stop prevented SNP-support evaluation.
 The common identity columns are `query`, `source`, and `input_type`; `status`,
 `reason`, `n_annotation_snps`, and `details` describe the final run-specific
 outcome.
+`n_non_autosomal_lines` is blank for gene lists; it counts skipped BED lines ([BED input format](../formats/bed-intervals.md#lines-on-chromosomes-x-y-m-and-mt)).
 In `annotate`, support counts describe the annotation SNP grid, and `n_annotation_snps` counts the marked grid rows over all chromosomes.
 
 | Status | Reason | Meaning |

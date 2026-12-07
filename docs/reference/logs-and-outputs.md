@@ -1,6 +1,6 @@
 # Logs and Outputs
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 This page describes what a logged workflow writes besides its scientific results: logs, console messages, output preflight and failure markers.
 The rules for writing log and error messages, and the logging API boundary, are in [logging design](../dev/design/logging.md).
@@ -81,6 +81,7 @@ One appears when `--allow-unresolved-genes` (`resolved-only`) omitted gene-list 
 These notices bypass the ordinary logger threshold so that a successful batch job cannot hide a science-relevant omission in a log that users may never open.
 They name the diagnostic paths and cap the listed outcomes at 10.
 In `annotate`, the SNP-support notice is headed `Gene-list SNP-support checks` and says skipped queries are omitted from annotation outputs.
+In `ldscore`, one notice reports BED query lines skipped on chromosomes X, Y, M and MT: `WARNING: <n> BED line(s) on chromosomes outside autosomes 1-22 were skipped in <k> of <m> BED query annotation(s): ...`, naming the `n_non_autosomal_lines` column of `diagnostics/query_annotation_status.tsv` ([BED input format](formats/bed-intervals.md#lines-on-chromosomes-x-y-m-and-mt)).
 In `ldscore` and `build-gene-ldscore-index`, a further notice appears when reference-panel SNPs not on the annotation SNP grid were excluded: `WARNING: <command> excluded <n> reference-panel SNPs on <k> chromosomes that are not on the annotation SNP grid; ...`.
 It has no threshold, repeats the WARNING already written to the workflow log, and names `diagnostics/reference_snp_funnel.tsv`, or `diagnostics/build-gene-ldscore-index.json` for an index build ([reference SNPs on the annotation SNP grid](ldscore-snp-universes.md#reference-snps-on-the-annotation-snp-grid)).
 `ldscore`, `build-gene-ldscore-index`, `build-r2-matrix` and `annotate` print one more notice when their `diagnostics/dropped_snps/` tables hold rows, summed by reason: `WARNING: <command> dropped <n> SNP rows (<reason>=<count>, ...); each dropped row and its reason is listed in <dir>/diagnostics/dropped_snps.`

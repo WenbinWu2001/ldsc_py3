@@ -1,6 +1,6 @@
 # Estimate SNP heritability
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 `ldsc h2` estimates the SNP heritability of one trait with LD score regression (LDSC; Bulik-Sullivan et al. 2015): it regresses the trait's $\chi^2$ statistics on LD scores and turns the slope into SNP heritability.
 It writes the estimate with its block-jackknife standard error, the regression intercept, and the binned data behind a diagnostic plot.
@@ -84,6 +84,30 @@ It is written only when the LD-score directory has a single LD-score column; a f
 An existing result is not replaced unless you add `--overwrite`.
 A successful overwrite also removes the result's old `plots/` and `postprocessing/` folders, so no figure or conversion describes an earlier fit; see [derived result roots](../../reference/logs-and-outputs.md#derived-result-roots) and [logs and outputs](../../reference/logs-and-outputs.md).
 
+### Example: reading an `h2` result
+
+This example is the `mdd2025` trait of the [guided tutorial](../guided-tutorial.md), fitted by LDSC3 revision `31becac9` with LD scores computed from the 1000 Genomes Phase 3 EUR PLINK reference panel (`--ld-wind-cm 1`).
+Selected columns of `h2.tsv`, rounded:
+
+```text
+trait_name  total_h2_obs  total_h2_obs_se  intercept  mean_chisq  lambda_gc  ratio
+mdd2025     0.0244        0.0009           1.150      1.991       1.734      0.151
+```
+
+- **SNP heritability.** `total_h2_obs` is 0.0244 with a standard error of 0.0009, so the estimate is precise.
+  It is on the observed scale, which for a case-control trait depends on the case fraction of the GWAS sample; do not compare it with other traits before converting it to the [liability scale](#liability-scale-for-binary-traits).
+- **Inflation.** `mean_chisq` (1.99) and `lambda_gc` (1.73) are well above 1, as expected for a polygenic trait in a large GWAS.
+- **Confounding.** `intercept` is 1.150, above 1, but `ratio` is 0.151: the intercept accounts for about 15% of the inflation of mean $\chi^2$ above 1, and the remaining 85% is attributed to polygenic signal.
+
+`ldsc plot --result-dir` draws the binned diagnostic of the same fit:
+
+![Binned LD score regression diagnostic for mdd2025: mean chi-square rises linearly with mean LD score and the points follow the fitted line](../../assets/examples/mdd2025-ld-score-regression.png)
+
+Each point is one bin of about 20,600 SNPs, the result's 1,029,502 SNPs split into 50 bins by LD score.
+Mean $\chi^2$ rises steadily with mean LD score, the pattern LD score regression expects when many variants each contribute a little heritability.
+The points lie close to the fitted line: bins in the middle of the LD-score range sit slightly above it, and the single highest bin below it.
+The dark points at low LD score carry most of the regression weight, so they dominate the fit.
+
 ## Liability scale for binary traits
 
 For a case-control trait, report SNP heritability on the liability scale.
@@ -118,6 +142,10 @@ The defaults follow the published LDSC settings; change them only for a specific
 
 `h2` fits every baseline LD-score column in the directory; with more than one, it fits a multi-annotation model, which uses the $\chi^2$ cap and no two-step estimator.
 What each setting does to the estimator is explained in [regression options](../../reference/regression-options.md#2-h2--single-trait-heritability); every option is listed in the [command-line reference](../../reference/cli.md#ldsc-h2).
+
+## Run time and memory
+
+Fitting three traits one after another took 38 seconds in total, with a peak memory of 1.2 GiB ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)); 15 minutes and 4 GB per run is ample.
 
 ## Caveats
 

@@ -1,6 +1,6 @@
 # Release: squash-merge `restructure` into `main`
 
-Last updated on: 2026-10-27
+Last updated on: 2026-12-07
 
 `main` keeps a squash-only history. `restructure` is the authoritative branch:
 every release is a single `Squash merge restructure` commit whose tree is
@@ -38,4 +38,7 @@ git push origin main                                     # clean fast-forward
 - If `git diff restructure` is non-empty, STOP -- do not commit. The tree must
   match `restructure` exactly.
 - The push is a fast-forward of `origin/main`; never force-push.
+- Pushing `main` rebuilds and publishes the documentation site
+  (`.github/workflows/docs.yml`); documentation changes on `restructure` reach
+  the site only through a release.
 - After verifying the release, drop the backup tag: `git tag -d backup/main-pre-release`.

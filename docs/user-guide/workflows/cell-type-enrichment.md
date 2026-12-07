@@ -1,6 +1,6 @@
 # Cell-type enrichment
 
-Last updated on: 2026-10-28
+Last updated on: 2026-12-07
 
 Cell-type enrichment asks which cell types' annotations carry more trait heritability than the baseline annotations explain.
 Each cell type becomes one query annotation, for example the SNPs near its specifically expressed genes or inside its open-chromatin peaks.
@@ -189,6 +189,19 @@ ldsc plot --result-dir "${PARTITIONED_H2_DIR}"
 
 The horizontal scatter plot shows the nominal one-sided $-\log_{10}(P)$ from the separate baseline-conditional fits.
 It does not compare raw coefficients, show enrichment or correct for multiple testing; see [plotting](plotting.md).
+
+## Run time and memory
+
+Route B, from gene lists to results, was timed as one `ldscore` run for the 53 baseline annotations and all query annotations followed by `partitioned-h2` for three traits ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)):
+
+| Gene lists | One worker | `--workers 8` (16 logical CPUs) |
+| --- | --- | --- |
+| 10 | 48 min, 2.7 GiB | not measured |
+| 100 | 41 min, 3.0 GiB | 13 min, 9.4 GiB |
+| 500 | 3.2 h, 3.2 GiB | not measured |
+
+As a starting Slurm request, use about twice these values: for example 7 hours and 8 GB for 500 gene lists on one worker, or 30 minutes and 20 GB for 100 gene lists with eight workers.
+Times vary between runs and nodes; the 10-gene-list run took longer than the 100-gene-list run.
 
 ## Caveats
 

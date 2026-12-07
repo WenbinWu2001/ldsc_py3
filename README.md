@@ -1,6 +1,6 @@
 # ldsc
 
-Last updated on: 2026-11-07
+Last updated on: 2026-12-07
 
 LDSC3 is a Python 3 implementation of LD score regression (LDSC).
 It estimates SNP heritability, genetic correlation and partitioned heritability from GWAS summary statistics, computes LD scores from PLINK files or package-built R² matrices, and builds annotations from BED files or gene lists.
@@ -12,7 +12,7 @@ Legacy LDSC, the original Python 2 software, is described with its differences i
 **TODO: Finalize the package name. update installation guide. check for conflicting names with `ldsc`.**
 
 ```bash
-git clone https://github.com/WenbinWu2001/ldsc_py3.git ldsc3
+git clone --branch main https://github.com/WenbinWu2001/ldsc_py3.git ldsc3
 cd ldsc3
 conda env create -f environment.yml
 conda activate ldsc3
@@ -21,7 +21,7 @@ ldsc --help
 ```
 
 LDSC3 supports Python 3.11 to 3.13.
-The development branch, updates and optional extras are covered in [installation](https://wenbinwu2001.github.io/ldsc_py3/user-guide/installation.html).
+Installing without conda, updates and optional extras are covered in [installation](https://wenbinwu2001.github.io/ldsc_py3/user-guide/installation.html).
 
 ## Quick start
 

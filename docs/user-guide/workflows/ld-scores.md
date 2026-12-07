@@ -1,6 +1,6 @@
 # Calculate LD scores
 
-Last updated on: 2026-11-09
+Last updated on: 2026-12-07
 
 `ldsc ldscore` computes LD scores from a reference panel and writes them to an LD-score directory.
 The regression commands `h2`, `rg` and `partitioned-h2` read that directory through `--ldscore-dir` and never recompute LD scores, so one LD-score directory serves every trait you analyze with the same reference panel and annotations.
@@ -215,6 +215,19 @@ A run has no checkpoint or resume: if any chromosome fails, the run fails.
 Intermediate files stay under the output directory and are removed after a handled success or failure, and `metadata.json` is written only after every query batch succeeds.
 Leave free disk space on the file system that holds the output directory for these intermediate files.
 Memory released during a run may not show as a drop in the process's resident memory right away.
+
+## Run time and memory
+
+With the 1000 Genomes Phase 3 EUR PLINK reference panel and `--ld-wind-cm 1`, genome-wide LD scores took ([performance measurements](../../dev/validation/performance.md#workflow-steps-at-tutorial-scale)):
+
+| LD scores | One worker | `--workers 8` (16 logical CPUs) |
+| --- | --- | --- |
+| Unpartitioned | 31 min, 2.1 GiB | 7 min, 8.4 GiB |
+| 53 baseline annotations | 35 min, 2.4 GiB | 8 min, 8.1 GiB |
+
+As a starting Slurm request, use 1 hour and 4 GB for one worker, or 30 minutes and 16 GB for eight workers.
+Each additional worker adds memory for its own chromosome; query annotations add time per query batch (see [cell-type enrichment](cell-type-enrichment.md#run-time-and-memory) for gene-list queries).
+Other reference panels and the R² matrix route were not timed.
 
 ## Follow progress and fix input errors
 

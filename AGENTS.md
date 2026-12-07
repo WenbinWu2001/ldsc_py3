@@ -4,7 +4,7 @@
 
 # LDSC Package Guidance
 
-Last updated on: 2026-12-01
+Last updated on: 2026-12-07
 
 This repository, `ldsc_py3_restructured`, develops the distributable scientific Python package `ldsc` (distribution version `2.0b0`), with source under `src/ldsc/`.
 
@@ -38,7 +38,7 @@ pytest
   BED/gene interval projection uses NumPy from the base install, without an optional BED backend.
   Golden NPZs are immutable expectations: restore missing files from version control, never regenerate them as a test prerequisite.
 - Packaging uses setuptools in `setup.py` and `MANIFEST.in`; no dedicated build command, linter, formatter, or type checker is configured.
-  The one CI workflow, `.github/workflows/docs.yml`, builds the Sphinx site (`docs/conf.py`, `docs/_ext/ldsc_docs.py`) with `sphinx-build -W --keep-going -b html docs docs/_build/html` and publishes it to GitHub Pages from `restructure`.
+  The one CI workflow, `.github/workflows/docs.yml`, builds the Sphinx site (`docs/conf.py`, `docs/_ext/ldsc_docs.py`) with `sphinx-build -W --keep-going -b html docs docs/_build/html` and publishes it to GitHub Pages from `main`, so the site changes only at a release.
   Do not invent mandatory commands or imply unrun checks passed.
   Before claiming completion, run relevant focused tests, broader tests when warranted, CLI/artifact/notebook checks, or documentation validation and report actual results and omissions.
   When work lands as a series of commits, run focused tests for each commit and the full test suite only on the last commit of each logical group, not after every commit.

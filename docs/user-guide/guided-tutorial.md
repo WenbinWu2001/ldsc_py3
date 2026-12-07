@@ -1,6 +1,6 @@
 # Guided tutorial
 
-Last updated on: 2026-11-09
+Last updated on: 2026-12-07
 
 This tutorial runs one complete analysis with LDSC3, from raw summary statistics to SNP heritability, genetic correlation and partitioned heritability.
 It follows the main path only; each section links to the workflow page that covers the options, outputs and caveats in full.
@@ -17,12 +17,23 @@ It follows the main path only; each section links to the workflow page that cove
 Analyses 1 and 2 share the same unpartitioned LD scores.
 Analysis 3 computes its own LD scores with baseline and query annotations.
 
+Measured run time and peak memory of each stage, with the 1000 Genomes Phase 3 EUR PLINK reference panel on one CPU core, and a suggested starting Slurm request of about twice those values ([performance measurements](../dev/validation/performance.md#workflow-steps-at-tutorial-scale)):
+
+| Stage | Measured | Suggested request |
+| --- | --- | --- |
+| Munge summary statistics, three traits | 2 min, 1.3 GiB | 15 min, 4 GB |
+| Unpartitioned LD scores | 31 min, 2.1 GiB; with `--workers 8`, 7 min, 8.4 GiB | 1 h, 4 GB; with `--workers 8`, 30 min, 16 GB |
+| `h2` or `rg` | under 1 min, 2.1 GiB | 15 min, 4 GB |
+| Baseline-plus-query LD scores and `partitioned-h2` | 48 min, 2.7 GiB (10 gene lists as query annotations) | 2 h, 8 GB |
+
+The R² matrix route used below was not timed.
+
 ## Before you begin
 
-Install the development version as described in [installation](installation.md#development-version), then activate the environment:
+Install LDSC3 as described in [installation](installation.md), then activate the environment:
 
 ```bash
-conda activate ldsc3-dev
+conda activate ldsc3
 ```
 
 The example studies the trait `mdd2025`, with `scz2022` and `adhd2019` added for genetic correlation.
@@ -155,11 +166,23 @@ h2/mdd2025/
 
 `h2.tsv` has one row.
 Read `total_h2_obs` and `total_h2_obs_se`, the SNP heritability on the observed scale and its block-jackknife standard error.
-`intercept` near 1 indicates little confounding.
+`intercept` measures confounding, and `ratio` is the share of the inflation of mean $\chi^2$ above 1 that the intercept accounts for.
+For example, `mdd2025` fitted by LDSC3 revision `31becac9`, with LD scores computed from the PLINK reference panel, gave (selected columns, rounded):
+
+```text
+trait_name  total_h2_obs  total_h2_obs_se  intercept  mean_chisq  ratio
+mdd2025     0.0244        0.0009           1.150      1.991       0.151
+```
+
+The intercept is above 1, but the ratio attributes only about 15% of the inflation of mean $\chi^2$ to it; the rest is attributed to polygenic signal.
 
 To draw the binned diagnostic plot, run `ldsc plot --result-dir "${H2_OUTPUT_DIR}"`.
+For the same `mdd2025` fit it looks like this; mean $\chi^2$ rises with LD score along the fitted line:
+
+![Binned LD score regression diagnostic for mdd2025](../assets/examples/mdd2025-ld-score-regression.png)
+
 For a binary trait, `ldsc convert-h2-scale` reports the result on the liability scale without refitting.
-See [estimate SNP heritability](workflows/heritability.md) for every column, the liability scale and the options.
+See [estimate SNP heritability](workflows/heritability.md) for every column, a [full reading of this example](workflows/heritability.md#example-reading-an-h2-result), the liability scale and the options.
 
 ## Analysis 2: genetic correlation
 
@@ -196,8 +219,22 @@ rg/mdd2025_scz2022_adhd2019/
 `rg.tsv` has one row per pair.
 Read `rg`, the genetic correlation, with its block-jackknife standard error `rg_se` and its nominal two-sided `p`.
 `h2_per_trait.tsv` holds each trait's SNP heritability from the same run.
+For these three traits, a run with LDSC3 revision `31becac9` gave (rounded):
 
-To draw a heatmap of the genetic correlations, with each trait's observed-scale SNP heritability on the diagonal, run `ldsc plot --result-dir "${RG_OUTPUT_DIR}"`; it writes `plots/rg_heatmap.png` inside the `rg` result directory.
+```text
+trait_1  trait_2   n_snps_used  rg     rg_se  p        note
+scz2022  mdd2025   1003573      0.365  0.020  1.9e-71
+scz2022  adhd2019  1004294      0.161  0.034  2.7e-06
+mdd2025  adhd2019   950255      0.543  0.031  1.3e-70
+```
+
+All three pairs are positively correlated, most strongly `mdd2025` with `adhd2019`, and every `p` is far below 0.05/3, a Bonferroni threshold for the three pairs.
+
+To draw a heatmap of the genetic correlations, with each trait's observed-scale SNP heritability on the diagonal, run `ldsc plot --result-dir "${RG_OUTPUT_DIR}"`; it writes `plots/rg_heatmap.png` inside the `rg` result directory:
+
+![Genetic-correlation heatmap of scz2022, mdd2025 and adhd2019](../assets/examples/rg-heatmap.png)
+
+The diagonal values are on the observed scale, so they cannot be compared across case-control traits with different case fractions.
 See [estimate genetic correlation](workflows/genetic-correlation.md) for the anchor-trait design and failed pairs, and [plotting](workflows/plotting.md) for how to read the figure.
 
 ## Analysis 3: partitioned heritability (cell-type enrichment)
@@ -281,6 +318,24 @@ partitioned-h2/mdd2025/
 Read `coefficient`, the query annotation's per-SNP heritability conditional on the baseline, and its one-sided `coefficient_p`, which tests whether the query adds heritability.
 Prefer `coefficient_p` over `enrichment` for query annotations, because enrichment is confounded by overlap with enriched baseline annotations.
 Each query's complete baseline-plus-query fit is under `diagnostics/query_annotations/`; the `query_result_dir` column points to it.
+
+For example, a run of `mdd2025` with LDSC3 revision `31becac9` that used 10 gene lists as query annotations in place of the BED files began (selected columns, rounded, with `category` moved last):
+
+```text
+enrichment  coefficient_p  category
+2.06        5.9e-07        wes__implicated-in-neurodevelopmental-disorders-2022-fdr-0-001__gs17930
+2.10        0.013          wes__implicated-in-autism-2022-fdr-0-001__gs17928
+1.92        0.019          wes__implicated-in-schizophrenia-2026-fdr-0-05__gs17931
+```
+
+The three gene lists have similar enrichment, but only the first has strong evidence of adding heritability beyond the baseline; it alone stays below 0.005, a Bonferroni threshold for the 10 queries.
+
+To plot the evidence for every query, run `ldsc plot --result-dir "${PARTITIONED_H2_OUTPUT_DIR}"`; it writes `plots/cell_type_query_pvalues.png` inside the result directory.
+For the same run it shows each gene list's $-\log_{10}$ `coefficient_p`, without a multiple-testing correction:
+
+![Query annotation evidence for mdd2025 and 10 gene lists: the neurodevelopmental-disorder gene list stands far to the right of the other nine](../assets/examples/mdd2025-query-evidence.png)
+
+The [partitioned heritability examples](workflows/partitioned-heritability.md#example-baseline-only) read this table, a baseline-only table and both figures in full.
 
 By default, any failed query stops the run without publishing results; `--continue-on-query-error` keeps the successful queries.
 Keep the whole result directory together when you move it.

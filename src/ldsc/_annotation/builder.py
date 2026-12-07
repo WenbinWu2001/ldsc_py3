@@ -125,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--genome-build', default=None, choices=('auto', 'hg19', 'hg37', 'GRCh37', 'hg38', 'GRCh38'),
         help=(
             'Genome build for coordinate-based SNP matching. Required with chr_pos or chr_pos_allele_aware; '
-            'auto checks every grid shard and the gene coordinate catalog using declarations or bounded inference. '
+            'auto checks every grid shard and the gene coordinate catalog using declarations or coordinate inference. '
             'Concrete builds must agree with input declarations; BED inherits the resolved build. No fixed default.'
         ),
     )

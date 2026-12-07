@@ -1,6 +1,6 @@
 # Continuous-Annotation Quantile Heritability: Technical Contract
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 Quantile calculation runs in one worker with **1 BLAS thread**, including input overlap products and post-fit projection.
 See [parallel execution](../parallel-execution.md) for native-limit verification and Python process startup.
@@ -50,7 +50,7 @@ A relative or missing `ldscore_dir` stops the run; after moving the LD-score dir
 ## Required resupplied data
 
 For coordinate-family workflows, reconstruction inherits the saved LD-score build and checks all resupplied annotation and reference-metadata shards against it before projection.
-Valid declarations are trusted; otherwise bounded coordinate inference applies.
+Valid declarations are trusted; otherwise coordinate inference applies.
 Ordinary BED inputs remain unchecked and inherit that build.
 `quantile-h2` has no build override, so conflicting or unresolved inputs require matching upstream artifacts; see the [shared build policy](../snp-identity-and-genome-build.md#genome-build-policy).
 

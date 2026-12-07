@@ -19,6 +19,7 @@ Concrete metadata or build-specific position columns establish a declared build,
 Otherwise, the build is inferred from the recognizable SNP coordinates of every relevant file/chromosome: every row is examined, and the rows at positions of the packaged inference reference must meet the HM3 criteria of at least 200 informative matches and at least 98% support.
 The inferred output includes the input coordinate basis; no coordinates are changed.
 Chromosomes that the packaged inference reference does not cover, such as X, are listed as `Not checked` and do not make the result `unknown`.
+The uncovered chromosomes of one file share one line, such as `Not checked: sumstats.tsv [chrX, chrY] (not covered by the packaged HM3 inference SNPs).`
 Declared metadata is not independently verified.
 The helper reports the artifact's own coordinates rather than substituting an upstream source build.
 For example, a panel's emitted builds describe its outputs; `source_genome_build` does not replace them.
@@ -74,7 +75,7 @@ If neither the inputs nor a concrete assertion establish a workflow build, resol
 Path syntax does not determine the build: exact paths, globs, and `@` declarations use the same build policy for the files they select.
 Existing chromosome-coverage requirements remain separate from build consistency.
 
-### Build declarations and bounded inference
+### Build declarations and coordinate inference
 
 Valid artifact build metadata or a build-specific position column establishes that input's build without coordinate re-inference.
 Compare the declared builds across inputs using the same consistency rule as inferred builds; a declaration on one input does not override conflicting evidence from another input.
@@ -114,9 +115,9 @@ Evidence collected per input type before a workflow build is resolved (`GenomeBu
 | Input type | Evidence |
 | --- | --- |
 | Raw summary statistics (text or gzip) and PLINK BIM files | Coordinate columns are streamed and every row is examined; only rows at positions of the packaged inference reference are kept for inference. |
-| Annotation chromosome suites | All selected shards are checked, using applicable metadata before coordinate samples. |
+| Annotation chromosome suites | All selected shards are checked, using applicable metadata before coordinate inference. |
 | Parquet artifacts | Concrete build declarations in schema metadata are preferred; otherwise recognized SNP coordinate columns are used. |
-| Build-specific coordinate columns | Named hg19 and hg38 positions are declared alternatives; the workflow selects the build it needs. |
+| Build-specific coordinate columns | Named hg19 and hg38 positions are declared alternatives, reported under `either build`; the workflow selects the build it needs. |
 | Ordinary BED files and rsID-only keep lists | No SNP coordinate inference: BED files inherit the workflow build, and rsID filtering needs no coordinate check. |
 
 An R² matrix directory name is not evidence of its build; use a build-specific R² matrix directory when a workflow needs one build.
@@ -164,23 +165,28 @@ Unlike an unresolved generic coordinate keep-list, an ordinary BED file is delib
 Finish examining every relevant input before raising a genome-build consistency error.
 Record a missing, unreadable, or otherwise unusable input and continue examining the other inputs that can be inspected; do not stop at the first mismatch or failed inference.
 The report must account for every relevant input, including inputs that agree and ordinary BED files that are deliberately unchecked.
-Group the findings by `hg19`, `hg38`, `unresolved`, and `unchecked`.
+Group the findings by `hg19`, `hg38`, `either build`, `unresolved`, and `unchecked`.
 These are user-facing report labels, not a persisted artifact status enum.
 
 | Report group | Meaning |
 | --- | --- |
 | `hg19` or `hg38` | Available evidence identifies that build; distinguish coordinate inference from a metadata declaration. |
+| `either build` | The input offers both builds, such as a table with `hg19_POS` and `hg38_POS` columns or an R² matrix directory with `hg19/` and `hg38/` children; it follows the resolved build and does not establish one. |
 | `unresolved` | The input could not be assigned a build; include the reason, such as insufficient informative coordinates or an unreadable file. |
 | `unchecked` | Build checking is intentionally omitted; ordinary BED files inherit the resolved workflow build, while rsID-only restrictions used for rsID filtering need no coordinate build. |
 
 List the CLI input flag and the concrete file or shard under each group, with chromosome and evidence source where useful.
+Coordinate inference runs on each chromosome of a file; the chromosomes of one file that share an outcome (an inferred coordinate basis, too few informative matches, or no packaged coverage) are listed on one line, such as `raw.tsv [chr1-22]`.
+A chromosome below the support threshold keeps its own line with its hypothesis support.
+The packaged HM3 map is named `packaged HM3 map (hm3_curated_map.tsv.gz)` instead of its installed path.
 When members supplied by one flag disagree, show that flag in each affected group and identify the individual members.
 The same flags identify input roles in reports from Python workflows; Python callers set the corresponding configuration fields.
 Use a group heading such as "Build evidence across inputs" because not every known build was inferred from coordinates.
 State the observed conflict, identify unresolved evidence without pretending it was checked successfully, and explain what the user can do next.
 The actionable guidance asks the user to check the listed inputs for a consistent build and gives a command-appropriate explicit assertion example for verified unlabeled inputs when available.
 The message must identify the affected input, declared and requested or conflicting builds, and actionable remedies.
-The grouped findings belong in the run-aborting message and workflow log, so users do not need `DEBUG` or repeated failed runs to discover additional input conflicts.
+The grouped findings belong in the run-aborting message, so users do not need `DEBUG` or repeated failed runs to discover additional input conflicts.
+The CLI prints that message once on stderr, and the workflow log records it once in its failure footer; when chromosomes were inferred, the log first lists the report at `INFO` with one line per chromosome.
 See the [grouped report example](../user-guide/troubleshooting.md#common-genome-build-consistency-check-failed).
 
 ### Command scope
@@ -353,7 +359,7 @@ Regression workflows (`h2`, `partitioned-h2`, `rg`) can see three independent
 3. The runner's live `self.global_config` — from the process registry at construction time
 
 Coordinate-family regression checks the LD-score directory and all participating traits before fitting.
-Known artifact snapshots establish builds; suitable in-memory objects without a concrete build use bounded coordinate inference.
+Known artifact snapshots establish builds; suitable in-memory objects without a concrete build use coordinate inference.
 Conflicting or unresolved builds produce one grouped error.
 The runner's live configuration does not override saved artifact provenance.
 

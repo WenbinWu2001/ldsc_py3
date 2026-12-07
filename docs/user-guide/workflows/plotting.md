@@ -1,6 +1,6 @@
 # Plotting LDSC3 Results
 
-Last updated on: 2026-12-01
+Last updated on: 2026-12-07
 
 The plotting command turns a completed LDSC3 result directory into one concise exploratory figure.
 It chooses the plot from the result metadata, so you provide the result root rather than a table or plot type.
@@ -67,6 +67,10 @@ Current `h2` runs on a single-column LD-score directory always save the exact bi
 A fit on several LD-score columns has no bin table, and the plot command says so.
 Older runs without `diagnostics/ld_score_regression_bins.tsv` must be rerun; the plot command will not reconstruct or approximate the bins.
 
+![Example binned LD score regression diagnostic for mdd2025](../../assets/examples/mdd2025-ld-score-regression.png)
+
+This example is read point by point in [estimate SNP heritability](heritability.md#example-reading-an-h2-result).
+
 ### Functional heritability enrichment
 
 Each dark-grey horizontal bar is an annotation's heritability enrichment. The error bar is one block-jackknife standard error. The dashed grey line at enrichment 1 is the null expectation that an annotation's share of heritability equals its share of SNPs.
@@ -80,12 +84,20 @@ Their values remain in `partitioned_h2.tsv`; read their `coefficient` and `coeff
 Annotations classified `unknown`, as in an LD-score directory converted by an earlier LDSC3 version, are drawn.
 If every annotation is continuous, the command stops without writing a figure.
 
+![Example functional heritability enrichment for mdd2025 across the baseline_v1.2 annotations](../../assets/examples/mdd2025-functional-h2-enrichment.png)
+
+This example is read in [partitioned heritability](partitioned-heritability.md#example-baseline-only).
+
 ### Query/cell-type annotation evidence
 
 Each point is nominal one-sided \(-\log_{10}(P)\) evidence for one query annotation's positive conditional coefficient. Each query comes from a separate fit that includes the same baseline annotations. A point farther to the right has a smaller nominal p-value.
 
 The plot is an exploratory summary, not a ranking of comparable coefficients.
 It shows no multiple-testing correction, threshold, enrichment, or raw coefficient. Apply any study-specific multiplicity procedure outside this plotting utility.
+
+![Example query annotation evidence for mdd2025 and 10 gene lists](../../assets/examples/mdd2025-query-evidence.png)
+
+This example is read in [partitioned heritability](partitioned-heritability.md#example-baseline-plus-queries).
 
 ### Continuous-annotation quantile enrichment
 
@@ -102,6 +114,10 @@ Light-gray diagonal cells show each trait's observed-scale heritability, with it
 A diagonal labeled `failed` means no usable heritability–SE pair is available: the source or trait row may be missing, or an estimate/SE may be nonnumeric or nonfinite, or the SE negative. An SE of zero is valid. A missing heritability file does not prevent plotting the correlations. Malformed tables, missing required columns, duplicate trait rows, and unsafe declared paths instead stop plotting with an error; see [plot troubleshooting](../troubleshooting.md#plot-rg-heritability-source-is-invalid).
 
 The figure displays estimates and uncertainty only; it does not add p-values, symbols, or multiplicity correction.
+
+![Example genetic-correlation heatmap of scz2022, mdd2025 and adhd2019](../../assets/examples/rg-heatmap.png)
+
+This example is read in [estimate genetic correlation](genetic-correlation.md#example-reading-an-rg-result).
 
 ### Anchor-trait genetic-correlation plot
 

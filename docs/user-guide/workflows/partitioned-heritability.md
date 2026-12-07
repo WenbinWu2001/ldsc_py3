@@ -1,6 +1,6 @@
 # Partitioned heritability
 
-Last updated on: 2026-11-09
+Last updated on: 2026-12-07
 
 Partitioned heritability asks how SNP heritability is distributed across annotations, estimated with stratified LD score regression (S-LDSC; Finucane et al. 2015).
 LDSC3 runs it in two steps: `ldsc ldscore` computes LD scores for baseline annotations and any query annotations, and `ldsc partitioned-h2` fits the regression.
@@ -149,6 +149,60 @@ Keep the whole result directory together when moving or sharing fitted queries.
 Run-wide provenance is stored once in `diagnostics/metadata.json`, and each query's `metadata.json` points to it, so a query folder alone is incomplete for [`quantile-h2`](continuous-annotations.md).
 To summarize the result as a figure, run `ldsc plot --result-dir /path/to/results/partitioned_h2`; see [plotting](plotting.md).
 The full output layout is listed in [artifact metadata](../../reference/formats/artifact-metadata.md#partitioned-h2).
+
+### Example: baseline only
+
+This example fits `mdd2025` from the [guided tutorial](../guided-tutorial.md) on the 53 baseline_v1.2 annotations alone, with LDSC3 revision `31becac9` and LD scores computed from the 1000 Genomes Phase 3 EUR PLINK reference panel (`--ld-wind-cm 1`).
+Selected rows and columns of `partitioned_h2.tsv`, rounded:
+
+```text
+category                      prop_snps  prop_h2  enrichment  enrichment_se  enrichment_p  coefficient_p
+base                          1.000      1.000     1.00       0.00           NaN           0.23
+Coding_UCSC                   0.014      0.086     6.06       1.10           7.0e-06       0.10
+Conserved_LindbladToh         0.025      0.440    17.85       1.39           2.5e-26       1.4e-27
+H3K9ac_peaks_Trynka           0.038      0.249     6.52       0.91           8.3e-09       6.3e-06
+Intron_UCSC.extend.500        0.397      0.487     1.23       0.04           9.3e-08       0.85
+Repressed_Hoffman.extend.500  0.718      0.650     0.90       0.03           1.9e-03       0.97
+Enhancer_Andersson            0.004      0.007     1.65       2.50           0.79          0.58
+```
+
+- **Strong enrichment.** `Conserved_LindbladToh` holds 2.5% of the SNPs (`prop_snps`) but 44% of the SNP heritability (`prop_h2`), an `enrichment` of 17.85 with a small `enrichment_p`.
+- **Depletion.** `Repressed_Hoffman.extend.500` has an `enrichment` below 1: its SNPs carry less heritability than their share of SNPs.
+- **Imprecise estimates.** `Enhancer_Andersson` covers 0.4% of the SNPs, and its standard error of 2.50 is larger than the estimate itself, so the data say little about it.
+- **Enriched, but not conditionally.** `Intron_UCSC.extend.500` and `Coding_UCSC` are enriched, yet their `coefficient_p` values (0.85 and 0.10) show little or no evidence of a positive contribution once the other annotations are in the model: their enrichment is shared with overlapping enriched annotations.
+  This is why a query annotation is judged by `coefficient_p`, not by `enrichment`.
+- **`base`.** The all-ones annotation contains every SNP, so its enrichment is 1 by definition and `enrichment_p` is `NaN`.
+
+`ldsc plot --result-dir` draws the `enrichment` column of every binary annotation, in the table's order:
+
+![Functional heritability enrichment of mdd2025 across the 53 baseline annotations, with Conserved_LindbladToh far to the right of the dashed line at 1](../../assets/examples/mdd2025-functional-h2-enrichment.png)
+
+Bars to the right of the dashed line at 1 are enriched and bars to its left are depleted; the error bars span one standard error, and the label after each bar repeats the value and its standard error.
+Long error bars, such as those of `Enhancer_Andersson` and `PromoterFlanking_Hoffman`, mark annotations too small to estimate well.
+
+### Example: baseline plus queries
+
+This example adds 10 gene lists to the same baseline as query annotations (`--query-annot-gene-list-sources` with `--padding-bp 100000`), so each row comes from its own baseline-plus-one-query fit; BED-file query annotations, as in the guided tutorial, give the same table.
+The first three of the ten rows of `partitioned_h2.tsv`, selected columns, rounded, with `category` moved last because the gene-list names are long:
+
+```text
+prop_snps  enrichment  coefficient  coefficient_se  coefficient_p  category
+0.042      2.06        3.84e-09     7.91e-10        5.9e-07        wes__implicated-in-neurodevelopmental-disorders-2022-fdr-0-001__gs17930
+0.009      2.10        3.47e-09     1.57e-09        0.013          wes__implicated-in-autism-2022-fdr-0-001__gs17928
+0.006      1.92        2.98e-09     1.43e-09        0.019          wes__implicated-in-schizophrenia-2026-fdr-0-05__gs17931
+```
+
+- **Order.** Rows are sorted by `coefficient_p`, smallest first.
+- **Evidence.** Only the first gene list stays below 0.005, a Bonferroni threshold for the 10 queries; the next two are nominally significant only.
+- **Enrichment is not the test.** All three have an `enrichment` near 2, but only the first has strong conditional evidence; enrichment of a query includes heritability it shares with the baseline annotations.
+- **Coefficient size.** `coefficient` is per-SNP heritability, so its value is small and depends on the annotation's size; compare queries by `coefficient_p`.
+
+`ldsc plot --result-dir` shows the evidence for every query as $-\log_{10}$ of `coefficient_p`:
+
+![Query annotation evidence for mdd2025: the neurodevelopmental-disorder gene list stands far to the right of the other nine gene lists](../../assets/examples/mdd2025-query-evidence.png)
+
+A point farther right is a smaller `coefficient_p`; the neurodevelopmental-disorder gene list stands apart, and the rest cluster below 2.
+The figure shows nominal values without a multiple-testing correction.
 
 ## Options and variations
 

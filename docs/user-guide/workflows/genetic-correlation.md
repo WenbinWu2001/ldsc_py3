@@ -1,6 +1,6 @@
 # Estimate genetic correlation
 
-Last updated on: 2026-11-04
+Last updated on: 2026-12-07
 
 `ldsc rg` estimates the genetic correlation between traits with cross-trait LD score regression (LDSC; Bulik-Sullivan et al. 2015).
 It fits every pair of the traits you supply, or each trait against one anchor trait, and also fits each trait's SNP heritability on its own.
@@ -107,6 +107,24 @@ Add `--write-per-pair-detail` to also write `diagnostics/pairs/`, with a `manife
 An existing result is not replaced unless you add `--overwrite`; an overwrite without `--write-per-pair-detail` removes an old `diagnostics/pairs/` folder after the new tables are written.
 See [logs and outputs](../../reference/logs-and-outputs.md).
 
+### Example: reading an `rg` result
+
+This example is the all-pairs run of the [guided tutorial](../guided-tutorial.md) on `scz2022`, `mdd2025` and `adhd2019`, fitted by LDSC3 revision `31becac9` with LD scores computed from the 1000 Genomes Phase 3 EUR PLINK reference panel (`--ld-wind-cm 1`).
+`rg.tsv`, rounded:
+
+```text
+trait_1  trait_2   n_snps_used  rg     rg_se  p        note
+scz2022  mdd2025   1003573      0.365  0.020  1.9e-71
+scz2022  adhd2019  1004294      0.161  0.034  2.7e-06
+mdd2025  adhd2019   950255      0.543  0.031  1.3e-70
+```
+
+- **Direction and size.** All three pairs are positively correlated; `mdd2025` and `adhd2019` share the most, with `rg` 0.543.
+- **Uncertainty.** `rg` $\pm$ 1.96 `rg_se` gives an approximate 95% confidence interval: 0.48 to 0.60 for `mdd2025` and `adhd2019`.
+- **Significance.** `p` tests $r_g = 0$; all three pairs stay below 0.05/3, a Bonferroni threshold for the three pairs tested.
+- **SNPs.** `n_snps_used` differs by pair because each pair is fitted on the SNPs that both traits share.
+- **Problems.** An empty `note` means the pair was fitted without a problem; a failed or unestimable pair would show `NaN` estimates and a note here.
+
 ## Plot the result
 
 `ldsc plot --result-dir` reads the saved result without refitting and writes one figure below `plots/`:
@@ -117,6 +135,14 @@ See [logs and outputs](../../reference/logs-and-outputs.md).
 The heritability annotations always use the observed scale, matched by `trait_name`; a missing or unusable value is shown as `failed` and does not stop the plot.
 The plot also writes `plots/diagnostics/metadata.json` and `plot.log`; add `--overwrite` to redraw an existing figure.
 See [plotting](plotting.md) for how to read both figures, and [troubleshooting](../troubleshooting.md#plot-rg-heritability-source-is-invalid) if plotting stops with an error.
+
+The heatmap of the example above:
+
+![Genetic-correlation heatmap of scz2022, mdd2025 and adhd2019, with genetic correlations in the lower triangle and observed-scale SNP heritability on the diagonal](../../assets/examples/rg-heatmap.png)
+
+Each lower-triangle cell is one pair's `rg` with its standard error in parentheses, colored red for positive and blue for negative correlation; here all cells are red, and the darkest is `mdd2025` with `adhd2019`.
+The grey diagonal cells are the traits' observed-scale SNP heritability from `h2_per_trait.tsv`.
+`mdd2025` shows 0.02 against 0.29 for `scz2022`, but for case-control traits these observed-scale values depend on each GWAS's case fraction; compare heritability across traits only on the [liability scale](liability-scale.md).
 
 ## Inputs that share a trait label
 

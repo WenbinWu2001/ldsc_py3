@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 
 from ldsc import cli
 from ldsc._genome.build_inference import load_packaged_reference_table
+from tests.genome_build_fixtures import dense_sorted_chromosome
 
 
 RSID_NOTICE = "This artifact's workflow uses rsIDs for SNP matching."
@@ -269,16 +270,28 @@ def test_low_dominance_is_unknown(tmp_path, capsys):
     assert "Genome build: unknown" in capsys.readouterr().out
 
 
-def test_sampling_is_bounded_but_later_chromosomes_are_discovered(tmp_path, capsys):
-    path = tmp_path / "bounded.tsv"
-    # The compact reference has 500 chr1 SNPs; repeat them to fill 5,000 rows.
-    first = pd.concat([coordinates("hg19")] * 10)
-    later_same_chrom = coordinates("hg38", n=500)
-    pd.concat([first, later_same_chrom]).to_csv(path, sep="\t", index=False)
+def test_every_row_of_every_chromosome_contributes_evidence(tmp_path, capsys):
+    path = tmp_path / "dense.tsv"
+    # A position-sorted chromosome whose first 5,000 rows reach fewer than 200 reference SNPs.
+    dense_sorted_chromosome(1, "hg19").to_csv(path, sep="\t", index=False)
     assert cli.run_cli(["infer-genome-build", str(path)]) == 0
     assert "Genome build: hg19" in capsys.readouterr().out
-    coordinates("hg38", chrom=2).to_csv(path, mode="a", sep="\t", index=False, header=False)
+    # A later chromosome in another build is still discovered and conflicts.
+    dense_sorted_chromosome(2, "hg38").to_csv(path, mode="a", sep="\t", index=False, header=False)
     assert cli.run_cli(["infer-genome-build", str(path)]) == 1
+
+
+def test_chromosomes_outside_the_packaged_reference_are_listed_as_not_checked(tmp_path, capsys):
+    uncovered = pd.DataFrame({"CHR": ["X"] * 300 + ["Y"] * 20, "POS": range(1000, 1320)})
+    path = tmp_path / "with_x.tsv"
+    pd.concat([coordinates("hg19"), uncovered]).to_csv(path, sep="\t", index=False)
+    assert cli.run_cli(["infer-genome-build", str(path)]) == 0
+    output = capsys.readouterr().out
+    assert "Genome build: hg19 (inferred from SNP coordinates; 1-based)." in output
+    assert f"Not checked: {path} [chrX, chrY] (not covered by the packaged HM3 inference SNPs)." in output
+    uncovered.to_csv(path, sep="\t", index=False)
+    assert cli.run_cli(["infer-genome-build", str(path)]) == 0
+    assert "Genome build: unknown" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("token", ["missing.tsv", "../outside.tsv", "/must/not/read.tsv"])

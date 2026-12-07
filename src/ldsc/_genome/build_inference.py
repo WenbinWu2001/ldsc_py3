@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib import resources
 
+import numpy as np
 import pandas as pd
 
 from .._core.coordinates import CoordinateDropReport, CoordinatePolicy, normalize_chr_pos_frame
@@ -30,7 +31,12 @@ from ..errors import LDSCInputError, LDSCUsageError
 
 
 AUTO_GENOME_BUILD = "auto"
-DOMINANCE_THRESHOLD = 0.99
+# In a dense input (a full imputed GWAS or the 1000 Genomes EUR panel), about 1% of
+# the informative positions are other variants that happen to sit one base below a
+# SNP of the packaged reference table or at its other-build position. Measured
+# support for the true hypothesis on such chromosomes was 98.0-99.8%, so 99%
+# rejected correct inputs.
+DOMINANCE_THRESHOLD = 0.98
 MIN_INSPECTED_REFERENCE_SNPS = 200
 REFERENCE_RESOURCE_PATH = "data/hm3_chr_pos_reference.tsv.gz"
 _GENOME_BUILD_TROUBLESHOOTING = (
@@ -184,6 +190,32 @@ def load_packaged_reference_table() -> pd.DataFrame:
     return df.loc[:, ["CHR", "hg19_POS", "hg38_POS"]].copy()
 
 
+@lru_cache(maxsize=1)
+def packaged_candidate_positions() -> dict[str, np.ndarray]:
+    """Return the positions that can count as evidence in :func:`infer_chr_pos_build`.
+
+    A SNP of the packaged reference table can appear in an input at four
+    positions, one per hypothesis: its hg19 or hg38 position, or one base
+    lower under 0-based coordinates. Scoring ignores input positions outside
+    this set, so keeping only the input rows at these positions gives the
+    same inference as scoring every row.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        Sorted unique int64 positions keyed by canonical chromosome label.
+        Only chromosomes of the packaged table have a key. The cached arrays
+        are shared; callers must not modify them.
+    """
+    reference = load_packaged_reference_table()
+    positions = pd.DataFrame({
+        "CHR": np.tile(reference["CHR"].astype(str).to_numpy(), len(_HYPOTHESIS_ORDER)),
+        "POS": np.concatenate([reference[pos_column].to_numpy(dtype="int64") + offset
+                               for *_rest, pos_column, offset in _HYPOTHESIS_ORDER]),
+    })
+    return {chrom: np.unique(group["POS"].to_numpy()) for chrom, group in positions.groupby("CHR", sort=False)}
+
+
 def resolve_chr_pos_table(
     df: pd.DataFrame,
     *,
@@ -306,7 +338,10 @@ def infer_chr_pos_build(
     ValueError
         If fewer than ``MIN_INSPECTED_REFERENCE_SNPS`` informative reference
         SNPs are observed, or if the best hypothesis does not meet
-        ``DOMINANCE_THRESHOLD``.
+        ``DOMINANCE_THRESHOLD``. The error carries ``inspected_snp_count``, the
+        number of informative matches; the threshold error also carries
+        ``hypothesis_support``, the formatted support of every hypothesis, so a
+        caller can report the outcome without parsing the message.
 
     See Also
     --------
@@ -330,28 +365,34 @@ def infer_chr_pos_build(
         for name, *_rest in _HYPOTHESIS_ORDER
     }
     if inspected < MIN_INSPECTED_REFERENCE_SNPS:
-        raise LDSCInputError(
+        error = LDSCInputError(
             f"Could not infer genome build for {context}: matched {inspected} informative HM3 reference SNPs, "
             f"but at least {MIN_INSPECTED_REFERENCE_SNPS} are required. "
             "Most likely the input has too few HapMap3-like CHR/POS rows or the coordinates use the wrong build. "
             f"Pass --genome-build hg19 or --genome-build hg38 explicitly. Other causes & fixes: {_GENOME_BUILD_TROUBLESHOOTING}"
         )
+        error.inspected_snp_count = inspected
+        raise error
 
     best_name, best_fraction = max(
         match_fractions.items(),
         key=lambda item: (item[1], match_counts[item[0]], item[0]),
     )
     if best_fraction < DOMINANCE_THRESHOLD:
-        raise LDSCInputError(
+        support = _format_hypothesis_support(inspected, match_counts, match_fractions)
+        error = LDSCInputError(
             f"Could not infer genome build for {context}: best hypothesis {best_name} matched "
             f"{match_counts[best_name]}/{inspected} informative SNPs ({best_fraction:.1%}), "
             f"below the {DOMINANCE_THRESHOLD:.0%} confidence threshold. "
-            f"Hypothesis support: {_format_hypothesis_support(inspected, match_counts, match_fractions)}. "
+            f"Hypothesis support: {support}. "
             "Most likely the input mixes genome builds or coordinate bases, shown by substantial support for a second hypothesis; "
             "small support spread across the other hypotheses instead suggests chance coordinate coincidences in a dense input. "
             f"Pass --genome-build hg19 or --genome-build hg38 explicitly after confirming the source build. "
             f"Other causes & fixes: {_GENOME_BUILD_TROUBLESHOOTING}"
         )
+        error.inspected_snp_count = inspected
+        error.hypothesis_support = support
+        raise error
 
     build, basis = _hypothesis_metadata(best_name)
     summary_message = _build_summary_message(build, basis, inspected, match_counts, match_fractions)

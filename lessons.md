@@ -1,7 +1,7 @@
 
 # Lessons
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 ## Refactoring must preserve attribution outside removable banners
 
@@ -433,3 +433,10 @@ Last updated on: 2026-11-06
   The directory exists as soon as `os.replace` returns, before the observer sets its event and before the coordinator's `collect` callback logs, so under concurrent test runs plus CPU load it failed about 6% of the time (6 of 96); CPU load alone did not trigger it.
   `5446b20c` (merged as `802193fd`) wraps `run_chromosome_tasks` so the test continues only after `collect("2", ...)` returns, keeps timeouts as hang guards only, and adds a check that nothing of the blocked chromosome is staged; the same reproduction then failed 0 of 160 times.
   Reproduce a flaky thread probe with several concurrent test loops on top of CPU load, and synchronize on the step being asserted rather than on a file or flag it happens to produce first.
+
+## A bounded evidence sample can hide every criterion behind the first
+
+- Summary/root cause/correction: `munge-sumstats --source-genome-build auto` failed on every full, position-sorted GWAS file because build inference kept only the first 5,000 rows of each chromosome, which span about 10 Mb and reach fewer than 50 of the 1,000 packaged inference SNPs, against the 200 required.
+  Benchmarks ran with `--snp-identifier rsid`, which skips inference, so no full-size coordinate input exercised it; the small sample also hid two further failures that only appeared once every row was scored: dense inputs reach 98.0-99.8% support against the former 99% threshold, and chromosome X, absent from the autosome-only reference, could never be inferred.
+  The fix (`02251055`, `a26e114e`, `6b2f99d9`) scores every row while keeping only rows at candidate positions, lowers the threshold to 98%, and leaves uncovered chromosomes unchecked.
+  Validate a sampled-evidence design on full-size real inputs in the mode that exercises it, and check every criterion the complete evidence must pass, not only the one that fails first.

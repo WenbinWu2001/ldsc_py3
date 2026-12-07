@@ -238,7 +238,7 @@ class GlobalConfig:
     genome_build : {"auto", "hg19", "hg37", "GRCh37", "hg38", "GRCh38"} or None, optional
         Genome-build context for ``chr_pos`` workflows that require
         coordinate-build interpretation. Default is ``"auto"``: workflows
-        compare declared or bounded inferred evidence across relevant inputs.
+        compare declared or inferred evidence across relevant inputs.
         A concrete build must agree with input declarations and supplies the
         build for unlabeled inputs without inference or liftover.
         Ignored for ``"rsid"`` identity; interval projection has its own build.

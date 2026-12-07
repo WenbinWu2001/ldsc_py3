@@ -500,8 +500,8 @@ def _regression_genome_build(
     """Check all coordinate-family artifacts before fitting any model.
 
     Valid snapshots establish builds without coordinate re-inference.
-    In-memory objects lacking a concrete snapshot use bounded coordinate
-    samples. rsID joins need no coordinate build. Regression has no build
+    In-memory objects lacking a concrete snapshot are inferred from all their
+    coordinate rows. rsID joins need no coordinate build. Regression has no build
     override; failures direct users to matching upstream artifacts.
     """
     if identity_mode_family(identifier_mode) != "chr_pos":

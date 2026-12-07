@@ -7,7 +7,7 @@
 
 """Resolve raw summary-statistics inputs for the munging workflow.
 
-Header aliases, DANER profiles, sample-size selection and bounded source-build
+Header aliases, DANER profiles, sample-size selection and source-build
 inference belong here. :func:`resolve_munge_plan` makes every check and
 decision a munging run makes before its munging pass (the raw schema from
 :func:`resolve_raw_schema`, the keep-list path, ``INC_ALLELE``/``DEC_ALLELE``
@@ -688,8 +688,8 @@ def _record_raw_build_evidence(check: GenomeBuildCheck, schema: RawSchema, chr_c
     """Record the raw file's build evidence on ``check``, reading the file as munging reads it.
 
     A ``genome_build`` column or a selected build-specific position column,
-    such as ``hg19_POS``, declares the build. Otherwise ``auto`` samples the
-    coordinate rows, while an explicit build records nothing from them,
+    such as ``hg19_POS``, declares the build. Otherwise ``auto`` scans every
+    coordinate row, while an explicit build records nothing from them,
     because unlabeled coordinate rows carry no declaration. A file that
     cannot be read this way leaves the build unresolved.
     """
@@ -923,8 +923,8 @@ def resolve_munge_plan(config: MungeConfig, source_config: GlobalConfig, *, logg
     2. ``INC_ALLELE``/``DEC_ALLELE`` orientation against the signed statistic,
        which reads that column in chunks;
     3. in coordinate-family modes, the source build
-       (:func:`resolve_source_coordinates`, which samples coordinate rows when
-       the build is ``auto``);
+       (:func:`resolve_source_coordinates`, which scans every coordinate row
+       when the build is ``auto``);
     4. the liftover method for the resolved build, then its chain file.
 
     Problems are collected, not raised: header issues in the schema and at
@@ -938,10 +938,10 @@ def resolve_munge_plan(config: MungeConfig, source_config: GlobalConfig, *, logg
     source_config : GlobalConfig
         The config from :func:`resolve_source_config`.
     logger : logging.Logger or None, keyword-only, optional
-        Receives the source-build check's report: the resolved build, or the
-        grouped failure at ERROR level. ``None`` keeps the check silent, as
-        ``infer_raw_sumstats()`` does because it returns the failure in its
-        report. Default is the munging logger.
+        Receives the source-build check's records: the resolved build, or on
+        failure the per-chromosome evidence at INFO level. The failure itself
+        is the plan's ``issue``, not a log record. ``None`` keeps the check
+        silent, as ``infer_raw_sumstats()`` does. Default is the munging logger.
 
     Returns
     -------
@@ -1078,11 +1078,12 @@ def resolve_source_coordinates(schema: RawSchema, global_config, *, restriction_
     """Resolve source build and basis jointly with coordinate restriction evidence.
 
     Concrete source builds must agree with declarations and imply one-based coordinates.
-    Auto trusts a selected build-specific position column, otherwise samples
-    each chromosome before QC. It checks the keep list in the actual filtering
-    mode and reports all unresolved/conflicting inputs together. The raw file
+    Auto trusts a selected build-specific position column, otherwise infers
+    each chromosome from all its rows before QC. It checks the keep list in
+    the actual filtering mode and reports all unresolved/conflicting inputs
+    together. The raw file
     is read with the munging read rules (:func:`_record_raw_build_evidence`).
-    ``logger`` receives the build check's report and the zero-based
+    ``logger`` receives the build check's records and the zero-based
     conversion warning; ``None`` keeps them silent.
     """
     source_path, cname_translation = schema.source_path, schema.column_map

@@ -39,6 +39,7 @@ It uses 1000 Genomes Phase 3 as the reference panel, the baseline v1.2 annotatio
 LDSC3 does not ship these files; replace each `/path/to/...` below with the location of your own copy.
 The reference panel is the PLINK reference panel, one `.bed`/`.bim`/`.fam` set per chromosome named `1000G.EUR.QC.<chrom>`.
 
+The commands are written for Bash; the munging loop below does not work in zsh, the default shell on macOS, so type `bash` first to start a Bash session there.
 Run every command below in one Bash session, starting with these variables:
 
 ```bash

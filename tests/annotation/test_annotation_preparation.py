@@ -254,7 +254,7 @@ def test_empty_retained_result_preserves_complete_diagnostics(tmp_path):
         assert not list(workspace.path.glob("source-*"))
 
 
-def test_second_source_pass_failure_closes_handles_and_cleans_owned_scratch(tmp_path, monkeypatch):
+def test_second_source_pass_failure_closes_handles_and_cleans_owned_scratch(tmp_path, monkeypatch, nfs_silly_rename):
     path = tmp_path / "base.annot"
     path.write_text("CHR SNP POS base\n1 rs1 1 1\n2 rs2 2 2\n")
     handles = []

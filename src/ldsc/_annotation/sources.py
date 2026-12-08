@@ -6,7 +6,7 @@ to packed-binary and dense-continuous NumPy stores beside Parquet metadata.
 """
 
 from dataclasses import dataclass, field
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from itertools import zip_longest
 from pathlib import Path
 from time import perf_counter
@@ -277,8 +277,6 @@ def _write_values(groups, selections, group_rows, counts, workspace, columns):
     for group, selection, chunk_rows in zip(groups, selections, group_rows):
         for source in group:
             offsets = dict.fromkeys(counts, 0)
-            locators = iter(selection.frames())
-            retained = next(locators, None)
             positions = {name: index for index, name in enumerate(source.columns)}
             selected_columns = [(dtype, [name for name in names if name in positions])
                                 for dtype, _, names in layouts]
@@ -287,8 +285,12 @@ def _write_values(groups, selections, group_rows, counts, workspace, columns):
             first = 0
             # Use the identity-selection tile width so each locator frame belongs
             # to exactly one input tile, even when earlier tiles retained no rows.
-            with pd.read_csv(source.path, sep=r"\s+", compression="infer", usecols=list(source.columns),
-                             chunksize=chunk_rows) as reader:
+            # Closing the locator stream on failure too matters on NFS, where an open
+            # scratch file keeps the workspace from being removed.
+            with closing(selection.frames()) as locators, \
+                    pd.read_csv(source.path, sep=r"\s+", compression="infer", usecols=list(source.columns),
+                                chunksize=chunk_rows) as reader:
+                retained = next(locators, None)
                 for chunk in reader:
                     stop = first + len(chunk)
                     advance(len(chunk), object=str(source.path))

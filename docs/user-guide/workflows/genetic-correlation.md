@@ -98,7 +98,7 @@ Unestimable and failed pairs do not change the exit code.
 The heritabilities in `rg_full.tsv` come from each pair's shared SNPs.
 
 `h2_per_trait.tsv` has one row per trait from a separate single-trait fit on that trait's own SNPs, with the columns of [`h2.tsv`](heritability.md#read-the-outputs) followed by `status` and `error`.
-These estimates can differ from the per-pair heritabilities in `rg_full.tsv`.
+These estimates can differ from the per-pair heritabilities in `rg_full.tsv`: the SNPs differ, and with several baseline LD-score columns the per-pair fits reweight from their own estimates while a separate fit uses fixed weights (see [weights with several baseline LD-score columns](../../reference/regression-options.md#12-genetic-correlation-rg)).
 A trait whose own fit fails keeps its row with `NaN` estimates, `status` `unestimable` or `failed` as for pairs, and the reason in `error` and in `diagnostics/rg.log`; the run continues, and the trait's pairs are still fitted on their shared SNPs.
 `n_snps` of a failed trait is its SNP count before the chi-square filter, or 0 when its regression dataset could not be built.
 

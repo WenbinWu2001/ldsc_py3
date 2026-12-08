@@ -1787,7 +1787,8 @@ def test_index_build_lock_retries_when_a_finishing_build_removes_the_lock_file(t
         real_flock(descriptor, operation)
         if not removed and operation & gene_ldscore_index.fcntl.LOCK_EX:
             # A finishing build removed its build directory between this open and this lock.
-            shutil.rmtree(lock_path.parent)
+            # Moving it aside keeps this lock's open file intact, as NFS requires.
+            lock_path.parent.rename(tmp_path / "removed-build")
             removed.append(True)
 
     monkeypatch.setattr(gene_ldscore_index.fcntl, "flock", flock_after_a_finishing_build)

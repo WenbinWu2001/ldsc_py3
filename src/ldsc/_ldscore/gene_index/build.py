@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+import errno
 import fcntl
 import gzip
 import hashlib
@@ -608,7 +609,10 @@ def _build(
                 _remove_gene_index_transaction(staged_index)
                 raise
         _finalize_gene_index_log(live_log_path, published_path)
-        return published_path
+    # The emptied build directory is removed only after the lock handle is closed: on NFS an
+    # unlinked file that is still open survives as a ``.nfs*`` entry until its last close.
+    _remove_emptied_build_dir(live_log_path.parent)
+    return published_path
 
 
 def _index_chromosome_task(log_path, chrom, *task):
@@ -1018,15 +1022,20 @@ def _run_gene_ldscore_index_build(
 def _gene_index_build_lock(index_path: Path):
     """Hold a nonblocking build lock for one destination, inside its build directory.
 
-    A successful build removes its build directory while still holding the
+    A successful build empties its build directory while still holding the
     lock, so a lock taken on a file that is no longer at the lock path is
-    retried on a fresh lock file.
+    retried on a fresh lock file, as is one whose emptied directory was
+    removed before the lock file could be opened.
     """
     destination = index_path.absolute()
     lock_path = _gene_index_build_dir(index_path) / _LOCK_FILE
     for _attempt in range(3):
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        handle = lock_path.open("a+", encoding="utf-8")
+        try:
+            handle = lock_path.open("a+", encoding="utf-8")
+        except FileNotFoundError:
+            # A finishing build removed its emptied build directory after this mkdir.
+            continue
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -1244,7 +1253,7 @@ def _write_gene_catalog_issues(index_path: Path, issues: pd.DataFrame) -> Path:
 
 
 def _finalize_gene_index_log(live_log_path: Path, published_path: Path) -> Path:
-    """Move the closed successful logs into the published index diagnostics and remove the build directory.
+    """Move the closed successful logs into the published index diagnostics and empty the build directory.
 
     Log placement occurs after the workflow context writes its ``Finished``
     footer and closes the file handler; the chromosome logs follow the main
@@ -1253,6 +1262,7 @@ def _finalize_gene_index_log(live_log_path: Path, published_path: Path) -> Path:
     logs and their build directory then remain for inspection and later manual movement.
     The build directory is emptied with its lock file last, so a removal that
     stops partway leaves a directory the next build recognizes and removes.
+    The caller removes the emptied directory once the lock handle is closed.
     """
     final_log_path = published_path / "diagnostics" / live_log_path.name
     try:
@@ -1287,7 +1297,7 @@ def _finalize_gene_index_log(live_log_path: Path, published_path: Path) -> Path:
         return final_log_path
     build_dir = live_log_path.parent
     try:
-        _remove_build_dir(build_dir)
+        _empty_build_dir(build_dir)
     except OSError as exc:
         warnings.warn(
             "The gene LD-score index was published and reload-validated, but its build directory "
@@ -1299,8 +1309,8 @@ def _finalize_gene_index_log(live_log_path: Path, published_path: Path) -> Path:
     return final_log_path
 
 
-def _remove_build_dir(build_dir: Path) -> None:
-    """Empty and remove the build directory without following a symlink at any level.
+def _empty_build_dir(build_dir: Path) -> None:
+    """Empty the build directory without following a symlink at any level.
 
     Entries are removed relative to a descriptor of the real directory, so a
     ``build_dir`` replaced by a symlink before or during the removal raises
@@ -1323,7 +1333,41 @@ def _remove_build_dir(build_dir: Path) -> None:
             pass
     finally:
         os.close(dir_fd)
-    build_dir.rmdir()
+
+
+def _remove_emptied_build_dir(build_dir: Path) -> None:
+    """Remove the build directory that a successful build emptied, after its lock is released.
+
+    Entries other than NFS ``.nfs*`` placeholders mean the emptying failed,
+    which ``_finalize_gene_index_log`` already warned about, or that another
+    build has started in the directory; both leave it in place silently. A
+    placeholder disappears when the NFS client deletes the closed file, so
+    removal is retried briefly before warning.
+    """
+    for attempt in range(_BUILD_DIR_REMOVAL_ATTEMPTS):
+        if build_dir.is_symlink() or not build_dir.is_dir():
+            return
+        if any(not entry.name.startswith(".nfs") for entry in build_dir.iterdir()):
+            return
+        try:
+            build_dir.rmdir()
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno != errno.ENOTEMPTY or attempt == _BUILD_DIR_REMOVAL_ATTEMPTS - 1:
+                warnings.warn(
+                    "The gene LD-score index was published and reload-validated, but its build directory "
+                    f"could not be removed ({type(exc).__name__}: {exc}): {build_dir}. The published "
+                    "index remains valid; the next build of this index removes the directory.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+                return
+        time.sleep(0.1 * (attempt + 1))
+
+
+_BUILD_DIR_REMOVAL_ATTEMPTS = 5
 
 
 def _is_owned_index_entry(entry: Path) -> bool:

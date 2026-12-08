@@ -282,7 +282,8 @@ Only the configured regression restriction and region policy select the regressi
 See also the task-oriented [build and indexed LD-score guide](../user-guide/workflows/gene-ldscore-index.md).
 
 `_gene_index_build_lock` holds one nonblocking lock, `<index-dir>/.build/build-gene-ldscore-index.lock`, for each destination.
-A successful build removes `.build/` while still holding the lock, so taking the lock checks that the locked file is still the one at the lock path and retries otherwise.
+A successful build empties `.build/`, lock file last, while still holding the lock, so taking the lock checks that the locked file is still the one at the lock path and retries otherwise.
+It removes the empty directory only after closing the lock file, because on NFS a file that is deleted while still open stays in its directory as a `.nfs*` entry until it is closed.
 The builder neither reads nor migrates the hidden sibling `.<index-name>.build-state/` and `.<index-name>.stage-*/` directories, the visible `<index-name>.build/` log directory, or the standalone `.<index-name>.build-gene-ldscore-index.lock` of earlier releases.
 Build-directory locking and validated publication remain required; these are not unused runtime helpers.
 

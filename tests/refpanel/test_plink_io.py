@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import ExitStack, closing
 import tempfile
 import unittest
 
@@ -201,7 +202,8 @@ class IndexParquetRuntimeTest(unittest.TestCase):
         np.testing.assert_array_equal(retained_build_idx, [0, 2])
 
     def test_iter_all_pairs_yields_every_stored_pair_once(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        # The reader is closed before the directory is removed: an open file blocks removal on NFS.
+        with tempfile.TemporaryDirectory() as tmpdir, ExitStack() as readers:
             snps = ["rs1", "rs2", "rs3", "rs4"]
             bps = [100, 120, 140, 160]
             panel = self._panel_meta(snps, bps)
@@ -211,7 +213,8 @@ class IndexParquetRuntimeTest(unittest.TestCase):
                 {"i": 1, "j": 2, "R2": 0.6, "sign": "+"},
                 {"i": 2, "j": 3, "R2": 0.5, "sign": "+"},
             ]
-            reader = self._reader(self._write_index_panel(tmpdir, panel, pairs, row_group_size=4), panel)
+            reader = readers.enter_context(closing(
+                self._reader(self._write_index_panel(tmpdir, panel, pairs, row_group_size=4), panel)))
             seen = {}
             for i, j, r2v in reader.iter_all_pairs(batch_rows=2):
                 self.assertLessEqual(len(i), 2)
@@ -236,8 +239,9 @@ class IndexParquetRuntimeTest(unittest.TestCase):
         for a in range(n):
             for b in range(a + 1, min(a + 4, n)):
                 pairs.append({"i": a, "j": b, "R2": float(rng.uniform(0.05, 0.95)), "sign": "+"})
-        with tempfile.TemporaryDirectory() as tmpdir:
-            reader = self._reader(self._write_index_panel(tmpdir, panel, pairs, row_group_size=3), panel)
+        with tempfile.TemporaryDirectory() as tmpdir, ExitStack() as readers:
+            reader = readers.enter_context(closing(
+                self._reader(self._write_index_panel(tmpdir, panel, pairs, row_group_size=3), panel)))
             block_left = np.array([max(0, k - 3) for k in range(n)], dtype=np.int64)
             annot = rng.uniform(0, 1, size=(n, 3)).astype(np.float32)
             tiny = ld.ld_score_streaming_from_r2_reader(block_left, annot, reader, chunk_pairs=2)

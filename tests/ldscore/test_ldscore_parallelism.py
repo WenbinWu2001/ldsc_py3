@@ -279,7 +279,9 @@ def test_init_worker_overrides_inherited_limits_in_child(monkeypatch):
 # --- Task 5: sequential-vs-pool equivalence ---------------------------------
 
 
-def test_parallel_output_matches_sequential(run_minimal_ldscore):
+def test_parallel_output_matches_sequential(run_minimal_ldscore, monkeypatch):
+    # Pin the detected CPU count so workers=3 is valid on small hosts (e.g. 2-CPU nodes).
+    monkeypatch.setattr("joblib.cpu_count", lambda: 8)
     seq = run_minimal_ldscore(workers=1, out_subdir="seq")
     par = run_minimal_ldscore(workers=3, out_subdir="par")
     seq_base = pd.read_parquet(seq / "ldscore.baseline.parquet")
@@ -359,7 +361,9 @@ def test_all_cores_output_matches_sequential(run_minimal_ldscore):
     )
 
 
-def test_parallel_run_is_deterministic(run_minimal_ldscore):
+def test_parallel_run_is_deterministic(run_minimal_ldscore, monkeypatch):
+    # Pin the detected CPU count so workers=3 is valid on small hosts (e.g. 2-CPU nodes).
+    monkeypatch.setattr("joblib.cpu_count", lambda: 8)
     a = run_minimal_ldscore(workers=3, out_subdir="a")
     b = run_minimal_ldscore(workers=3, out_subdir="b")
     pd.testing.assert_frame_equal(
@@ -421,7 +425,9 @@ def _run_with_one_empty_chrom(build_dir: Path, out_dir: Path, workers: int) -> P
     return out_dir
 
 
-def test_skip_path_matches_under_pool(two_chrom_panel, tmp_path):
+def test_skip_path_matches_under_pool(two_chrom_panel, tmp_path, monkeypatch):
+    # Pin the detected CPU count so workers=3 is valid on small hosts (e.g. 2-CPU nodes).
+    monkeypatch.setattr("joblib.cpu_count", lambda: 8)
     seq = _run_with_one_empty_chrom(two_chrom_panel, tmp_path / "skip_seq", workers=1)
     par = _run_with_one_empty_chrom(two_chrom_panel, tmp_path / "skip_par", workers=3)
     seq_base = pd.read_parquet(seq / "ldscore.baseline.parquet")

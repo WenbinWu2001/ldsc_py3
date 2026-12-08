@@ -24,7 +24,9 @@ from tests.cli_parsing import parse_command
     ["build-gene-ldscore-index", "--baseline-annot-sources", "baseline", "--plink-prefix", "panel",
      "--gene-coordinate-file", "genes", "--snp-identifier", "rsid", "--genome-build", "hg19", "--ld-wind-cm", "1"],
 ])
-def test_cli_thread_contract(inputs, capsys):
+def test_cli_thread_contract(inputs, capsys, monkeypatch):
+    # --workers 4 is checked against the detected CPU count; pin it for small hosts.
+    monkeypatch.setattr(policy.joblib, "cpu_count", lambda: 8)
     inputs = [*inputs, "--output-dir", "out"]
     assert parse_command(inputs).workers == 1
     for value in ("1", "4", "-1", "-2", "-20"):

@@ -41,7 +41,7 @@ ALL_REQUIRES = PLINK_REQUIRES + LIFTOVER_REQUIRES
 
 setup(
     name="ldsc",
-    version="2.0b",
+    version="2.0b0",
     description="LD score regression (LDSC)",
     long_description=Path(__file__).with_name("README.md").read_text(encoding="utf-8"),
     long_description_content_type="text/markdown",
@@ -60,9 +60,11 @@ setup(
     license="GPLv3",
     license_files=("LICENSE", "NOTICE"),
     package_dir={"": "src"},
-    packages=find_packages(where="src"),
+    # The data directories hold no Python modules; list them as packages so
+    # setuptools installs their files without a missing-package warning.
+    packages=[*find_packages(where="src"), "ldsc.data", "ldsc.data.regions"],
     include_package_data=True,
-    package_data={"ldsc": ["data/*.tsv.gz", "data/*.txt", "data/regions/*.bed"]},
+    package_data={"ldsc.data": ["*.tsv.gz", "*.txt"], "ldsc.data.regions": ["*.bed"]},
     entry_points={
         "console_scripts": [
             "ldsc=ldsc.cli:run_cli",

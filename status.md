@@ -1,9 +1,20 @@
 # Status
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
-Branch `restructure`; checked on 2026-11-06.
+Branch `restructure`; checked on 2026-12-07.
 Nothing below is in progress; each open item needs the user's go-ahead.
+
+## Completed: regression formulas checked against the LDSC papers; multi-column `rg` weights fixed (2026-12-07)
+
+The user asked on 2026-12-07 for a check of the regression formulas, especially the weights, against the LDSC, cross-trait, S-LDSC and LDSC-SEG papers.
+
+- Every formula matched the papers and legacy LDSC except one inherited legacy defect: the IRWLS weight updates read the second coefficient as the intercept, which is wrong whenever `rg` keeps more than one baseline LD-score column.
+  `h2` and `partitioned-h2` with several columns were unaffected, because they use fixed initial weights.
+- Design confirmed by the user after a theory check: the update uses the fitted intercept and projects every slope onto the summed LD score with mean-matched shares, and `RG` weights the genetic-covariance fit with each trait's heritability on that scale; the [0, 1] clip is kept; no metadata field was added.
+- `30d53224` (fix, test-first in `tests/regression/test_kernel_regression.py`) and this commit (contract and validation summary in `docs/reference/regression-options.md` Section 1.2, audit entries #207 and #323, a lesson).
+- Evidence: one-column `h2` and `rg` fits in every intercept and two-step setting, and multi-column fixed-weight `h2`, are bit-identical before and after the fix; `tests/regression` passed (448 passed); the simulation scripts stay outside the repository.
+- Noted, not changed: Section 6 of `regression-options.md` lists two-step 30 for `rg` without the single-annotation condition that Section 3 states; `enrichment_p` uses a two-sided t test with `n_blocks` degrees of freedom, as legacy does, where the S-LDSC paper describes a z test.
 
 ## Completed: code slimming with unchanged behavior (2026-11-06)
 

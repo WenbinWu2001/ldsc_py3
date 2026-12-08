@@ -4,7 +4,11 @@
 # component. The allele-matching tables from ldscore/sumstats.py that this
 # module held moved to ldsc._core.snp_identity in 2026. 2026-11: removed
 # the unused slow-jackknife option, fit attributes that nothing read,
-# h2_obs_to_liab and unused weight and overlap-table parameters.
+# h2_obs_to_liab and unused weight and overlap-table parameters. 2026-12:
+# the IRWLS weight updates read the fitted intercept and project every
+# slope onto the summed LD score, which legacy read correctly only for a
+# one-column design, and RG weights genetic covariance with heritabilities
+# on that scale.
 # See NOTICE for attribution and dated modifications.
 
 '''
@@ -84,6 +88,22 @@ def append_intercept(x):
     intercept = np.ones((n_row, 1))
     x_new = np.concatenate((x, intercept), axis=1)
     return x_new
+
+
+def _slope_shares(x, x_tot, N):
+    """Share of each LD-score column in the sample-size-weighted mean summed LD score.
+
+    Returns ``share_c = mean(N * l_c) / mean(N * l_tot)`` with shape ``(n_annot,)``
+    in float64, where ``l_tot`` is the row sum of the columns. The IRWLS weight
+    update projects the fitted slopes onto ``l_tot`` with these shares, so the
+    projected mean equals the fitted mean over the regression SNPs. The
+    denominator is the sum of the numerators, which makes a one-column share
+    exactly 1.0; columns are read one at a time so a float32 design is not
+    copied to float64 as a whole.
+    """
+    n = np.ravel(N)
+    totals = np.array([np.dot(n, x[:, c]) for c in range(x.shape[1])], dtype=np.float64)
+    return totals / np.sum(totals)
 
 
 def _design_fits_in_place(N, x):
@@ -229,6 +249,7 @@ class LD_Score_Regression(object):
 
         M_tot = float(np.sum(M))
         x_tot = np.sum(x, axis=1).reshape((n_snp, 1))
+        self._slope_shares = _slope_shares(x, x_tot, N)
         self.constrain_intercept = intercept is not None
         self.intercept = intercept
         self.n_blocks = n_blocks
@@ -434,6 +455,11 @@ class Hsq(LD_Score_Regression):
 
         LD_Score_Regression.__init__(self, y, x, w, N, M, n_blocks, intercept=intercept,
                                      step1_ii=step1_ii, old_weights=old_weights)
+        # Heritability on the summed-LD-score scale, M_tot * sum_c coef_c * share_c:
+        # what the weights of a genetic-covariance fit use for this trait. It is
+        # the SNP heritability for one LD-score column and differs from it when
+        # the columns' LD-score shares differ from their count shares.
+        self.weight_hsq = float(np.sum(M)) * float(np.dot(self._slope_shares, np.ravel(self.coef)))
         self.mean_chisq, self.lambda_gc = self._summarize_chisq(y)
         if not self.constrain_intercept:
             self.ratio, self.ratio_se = self._ratio(
@@ -441,19 +467,47 @@ class Hsq(LD_Score_Regression):
 
     def _update_func(self, x, ref_ld_tot, w_ld, N, M, Nbar, intercept=None, ii=None):
         '''
-        Update function for IRWLS
+        Next IRWLS weights from the current weighted least-squares fit.
 
-        x is the output of np.linalg.lstsq.
-        x[0] is the regression coefficients
-        x[0].shape is (# of dimensions, 1)
-        the last element of x[0] is the intercept.
+        Parameters
+        ----------
+        x : tuple
+            Output of ``np.linalg.lstsq``; ``x[0]`` holds the coefficients on the
+            ``N / Nbar``-scaled design, one per LD-score column followed by the
+            intercept when the intercept is estimated.
+        ref_ld_tot : np.ndarray with shape (n_snp, 1) or (n_snp, 2)
+            Summed LD score, followed by the intercept column when the
+            intercept is estimated.
+        w_ld, N : np.ndarray with shape (n_snp, 1)
+            Regression-weight LD scores and per-SNP sample sizes.
+        M : float
+            Total of the reference SNP counts over the LD-score columns.
+        Nbar : float
+            Mean sample size used to scale the design.
+        intercept : float or None
+            Fixed intercept, or None to read the fitted intercept (the last
+            coefficient).
 
-        intercept is None --> free intercept
-        intercept is not None --> constrained intercept
+        Returns
+        -------
+        np.ndarray with shape (n_snp, 1)
+            Weights from ``Hsq.weights``.
+
+        Notes
+        -----
+        The expected chi^2 is ``intercept + sum_c b_c * x_c``. The weights
+        approximate it with one covariate, the summed LD score:
+        ``intercept + kappa * x_tot`` with ``kappa = sum_c b_c * share_c``
+        (``_slope_shares``), whose mean over the regression SNPs equals the
+        fitted mean. ``hsq = M * kappa / Nbar`` is the heritability on that
+        scale; for one column it is the fitted SNP heritability, so the update
+        is the single-annotation LDSC rule. Weights affect efficiency, not the
+        expectation of the estimates, when the mean model holds.
         '''
-        hsq = M * x[0][0] / Nbar
+        coef = np.ravel(x[0])
+        hsq = M * float(np.dot(self._slope_shares, coef[:self.n_annot])) / Nbar
         if intercept is None:
-            intercept = max(x[0][1])  # divide by zero error if intercept < 0
+            intercept = coef[-1]
         else:
             if ref_ld_tot.shape[1] > 1:
                 raise LDSCInternalError(
@@ -542,17 +596,20 @@ class Hsq(LD_Score_Regression):
         Parameters
         ----------
         ld : np.matrix with shape (n_snp, 1)
-            LD scores (non-partitioned).
+            LD scores summed over the LD-score columns.
         w_ld : np.matrix with shape (n_snp, 1)
             LD scores (non-partitioned) computed with sum r^2 taken over only those SNPs included
             in the regression.
         N :  np.matrix of ints > 0 with shape (n_snp, 1)
             Number of individuals sampled for each SNP.
         M : float > 0
-            Number of SNPs used for estimating LD scores (need not equal number of SNPs included in
-            the regression).
-        hsq : float in [0,1]
-            Heritability estimate.
+            Total of the reference SNP counts over the LD-score columns (need not equal the
+            number of SNPs included in the regression).
+        hsq : float
+            Heritability on the summed-LD-score scale, so that ``hsq * N / M`` is the slope on
+            ``ld``; clipped to [0, 1]. For one LD-score column it is the SNP heritability.
+        intercept : float or None
+            Intercept of the expected chi^2; None means 1.
 
         Returns
         -------
@@ -581,7 +638,12 @@ class Gencov(LD_Score_Regression):
 
     def __init__(self, z1, z2, x, w, N1, N2, M, hsq1, hsq2, intercept_hsq1, intercept_hsq2,
                  n_blocks=200, intercept_gencov=None, twostep=None):
-        """Fit the cross-trait genetic covariance estimator."""
+        """Fit the cross-trait genetic covariance estimator.
+
+        ``hsq1`` and ``hsq2`` enter only the regression weights: each trait's
+        heritability on the summed-LD-score scale (``Hsq.weight_hsq``), and
+        ``intercept_hsq1`` and ``intercept_hsq2`` its fitted or fixed intercept.
+        """
         self.intercept_hsq1 = intercept_hsq1
         self.intercept_hsq2 = intercept_hsq2
         self.hsq1 = hsq1
@@ -600,16 +662,20 @@ class Gencov(LD_Score_Regression):
 
     def _update_func(self, x, ref_ld_tot, w_ld, N, M, Nbar, intercept=None, ii=None):
         '''
-        Update function for IRWLS
-        x is the output of np.linalg.lstsq.
-        x[0] is the regression coefficients
-        x[0].shape is (# of dimensions, 1)
-        the last element of x[0] is the intercept.
+        Next IRWLS weights from the current weighted least-squares fit.
 
+        Arguments are as in ``Hsq._update_func``, with ``N`` the per-SNP
+        ``sqrt(N1 * N2)``; ``ii`` selects the two-step first-stage rows of the
+        stored per-trait sample sizes. The genetic covariance on the
+        summed-LD-score scale, ``M * sum_c b_c * share_c / Nbar``, and the fitted
+        intercept (the last coefficient) replace the genetic covariance and
+        sample-overlap terms of ``Gencov.weights``; for one LD-score column this
+        is the fitted genetic covariance and intercept.
         '''
-        rho_g = M * x[0][0] / Nbar
+        coef = np.ravel(x[0])
+        rho_g = M * float(np.dot(self._slope_shares, coef[:self.n_annot])) / Nbar
         if intercept is None:  # if the regression includes an intercept
-            intercept = x[0][1]
+            intercept = coef[-1]
 
         # remove intercept if we have one
         ld = ref_ld_tot[:, 0].reshape(w_ld.shape)
@@ -638,21 +704,25 @@ class Gencov(LD_Score_Regression):
         Parameters
         ----------
         ld : np.matrix with shape (n_snp, 1)
-            LD scores (non-partitioned)
+            LD scores summed over the LD-score columns.
         w_ld : np.matrix with shape (n_snp, 1)
             LD scores (non-partitioned) computed with sum r^2 taken over only those SNPs included
             in the regression.
         M : float > 0
-            Number of SNPs used for estimating LD scores (need not equal number of SNPs included in
-            the regression).
+            Total of the reference SNP counts over the LD-score columns (need not equal the
+            number of SNPs included in the regression).
         N1, N2 :  np.matrix of ints > 0 with shape (n_snp, 1)
             Number of individuals sampled for each SNP for each study.
-        h1, h2 : float in [0,1]
-            Heritability estimates for each study.
-        rhog : float in [0,1]
-            Genetic covariance estimate.
-        intercept : float
-            Genetic covariance intercept, on the z1*z2 scale (so should be Ns*rho/sqrt(N1*N2)).
+        h1, h2 : float
+            Each trait's heritability on the summed-LD-score scale (``Hsq.weight_hsq``); clipped
+            to [0, 1]. For one LD-score column these are the SNP heritabilities.
+        rho_g : float
+            Genetic covariance on the summed-LD-score scale; clipped to [-1, 1].
+        intercept_gencov : float or None
+            Genetic covariance intercept, on the z1*z2 scale (so should be Ns*rho/sqrt(N1*N2));
+            None means 0.
+        intercept_hsq1, intercept_hsq2 : float or None
+            Heritability intercepts of the two traits; None means 1.
 
         Returns
         -------
@@ -720,7 +790,7 @@ class RG(object):
             hsq2 = Hsq(np.square(z2), x, w, N2, M, n_blocks=n_blocks, intercept=intercept_hsq2,
                        twostep=twostep)
         with _failing_component("genetic_covariance"):
-            gencov = Gencov(z1, z2, x, w, N1, N2, M, hsq1.tot, hsq2.tot, hsq1.intercept,
+            gencov = Gencov(z1, z2, x, w, N1, N2, M, hsq1.weight_hsq, hsq2.weight_hsq, hsq1.intercept,
                             hsq2.intercept, n_blocks, intercept_gencov=intercept_gencov,
                             twostep=twostep)
         gencov.N1 = None  # save memory

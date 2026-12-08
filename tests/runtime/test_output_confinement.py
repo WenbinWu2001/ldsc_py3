@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import gzip
 import os
+import stat
+import warnings
 from pathlib import Path
 
 import pytest
@@ -159,6 +161,18 @@ def test_gene_index_build_writes_only_inside_its_output_directory(tmp_path, inde
     assert _tree(index_inputs) == inputs_before
     assert list(empty_cwd.iterdir()) == []
     load_gene_ldscore_index(index)
+
+
+def test_gene_index_build_removes_its_build_directory_on_nfs(tmp_path, index_inputs, nfs_silly_rename, monkeypatch):
+    # On NFS the lock file cannot leave the build directory while its handle is open.
+    index = tmp_path / "parent" / "index"
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        _build_index(index_inputs, index, monkeypatch)
+        _build_index(index_inputs, index, monkeypatch, overwrite=True)
+
+    assert not (index / ".build").exists()
 
 
 @pytest.mark.parametrize("overwrite", [False, True])

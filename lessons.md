@@ -440,3 +440,10 @@ Last updated on: 2026-12-07
   Benchmarks ran with `--snp-identifier rsid`, which skips inference, so no full-size coordinate input exercised it; the small sample also hid two further failures that only appeared once every row was scored: dense inputs reach 98.0-99.8% support against the former 99% threshold, and chromosome X, absent from the autosome-only reference, could never be inferred.
   The fix (`02251055`, `a26e114e`, `6b2f99d9`) scores every row while keeping only rows at candidate positions, lowers the threshold to 98%, and leaves uncovered chromosomes unchecked.
   Validate a sampled-evidence design on full-size real inputs in the mode that exercises it, and check every criterion the complete evidence must pass, not only the one that fails first.
+
+## A positional coefficient read can hold only for the design it was written for
+
+- Summary/root cause/correction: The IRWLS weight updates of `Hsq` and `Gencov`, ported from legacy, read the first `lstsq` coefficient as the total slope and the second as the intercept; that holds for one LD-score column, but `rg` keeps every baseline column, so multi-column `rg` weighted with an annotation's coefficient as the intercept.
+  Estimates stayed consistent, so no test or golden value flagged it: the jackknife standard errors grew with the extra variance, and the only visible symptoms were a heritability inside `rg` that disagreed with `h2` (legacy issues #207 and #323); no existing test reached the update with more than one column.
+  The fix (`30d53224`) reads the intercept as the last coefficient and projects every slope onto the summed LD score with mean-matched shares, which is the single-annotation rule exactly for one column.
+  When a kernel indexes coefficients by position, test it at every design width its callers can pass, and judge a weighting change by its variance in a correctly specified simulation, not by the estimate's mean: a simulation of independent SNPs that still applied the overcounting weights first exaggerated the gain over fixed weights from about 4% to 20%.

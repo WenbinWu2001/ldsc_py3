@@ -1,6 +1,6 @@
 # Correctness and numerical bugs
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 [Audit overview](README.md) · [Workflow counts and membership](workflow-index.md) · [Verification](verification.md)
 
@@ -45,7 +45,7 @@ A matched comparison must control SNPs, counts, intercepts, weights, LD window a
 | High | [#144](#issue-144) | Extremely small P values underflow or parse as text | Partial coverage | Source inspection |
 | High | [#165](#issue-165) | Negative computed total variance after a modified baseline | Partial coverage | Source inspection |
 | High | [#181](#issue-181) | Munging stalls at large chunk size | Partial coverage | Source inspection |
-| High | [#207](#issue-207) | Multi-annotation heritability differs inside genetic correlation | Partial coverage | Source inspection |
+| High | [#207](#issue-207) | Multi-annotation heritability differs inside genetic correlation | Partial coverage | Source + kernel simulation |
 | High | [#228](#issue-228) | Invalid arithmetic in heritability weight update | Partial coverage | Source + input-boundary probe |
 | High | [#242](#issue-242) | Extreme values become nonnumeric or underflow | Partial coverage | Source inspection |
 | High | [#258](#issue-258) | Very large PLINK panel memory | Partial coverage | Source inspection |
@@ -54,7 +54,7 @@ A matched comparison must control SNPs, counts, intercepts, weights, LD window a
 | High | [#275](#issue-275) | Extremely small p-values below floating range | Partial coverage | Source inspection |
 | High | [#293](#issue-293) | P-values around five times10^-700 | Partial coverage | Source inspection |
 | High | [#312](#issue-312) | Twenty-four-hour run reduced by chunk size | Partial coverage | Source inspection |
-| High | [#323](#issue-323) | Multi-annotation RG uses different heritability weights | Partial coverage | Source inspection |
+| High | [#323](#issue-323) | Multi-annotation RG uses different heritability weights | Partial coverage | Source + kernel simulation |
 | High | [#418](#issue-418) | Extreme p-value underflow | Partial coverage | Source inspection |
 | High | [#496](#issue-496) | NA genetic correlation and estimability status | Partial coverage | Source + shared boundary probe |
 | High | [FAQ-09](#faq-09) | Collinear annotation designs | Partial coverage | Source inspection |
@@ -433,13 +433,15 @@ Different SNP populations, filtering and weight policies can produce unstable de
 **Legacy disposition.** A commenter explains pairwise intersection, but does not explain the extreme discrepancy or establish a fix.
 
 **LDSC3 assessment — Partial coverage.** LDSC3 records model defaults and pairwise intersections, so moderate differences can be expected.
-Its standalone multi-annotation Hsq path uses legacy weights while RG internally constructs Hsq without old_weights, preserving an additional estimator-policy difference beyond SNP overlap.
+A defect inherited from legacy explains much of the extreme behavior: with several LD-score columns, the iterative weight update inside `rg` read the second annotation's coefficient as the intercept of the weights, which kept estimates consistent but inflated their variance.
+Commit `30d53224` makes the update use the fitted intercept and project every slope onto the summed LD score; for a simulated trait with SNP heritability 0.40, the heritability inside a two-column `rg` moved from 0.518 to 0.392, against 0.393 from standalone `h2` on the same SNPs.
+The remaining difference is a documented weighting policy: standalone multi-annotation `h2` uses fixed initial weights, while `rg` reweights twice ([regression options, Section 1.2](<../../../reference/regression-options.md#12-genetic-correlation-rg>)).
 Constraining intercepts to obtain plausible values is not a valid general solution.
 
-**Recommended prevention.** Compare on identical SNPs and explicit policies; document or align multi-annotation weight behavior only after numerical validation.
+**Recommended prevention.** Compare on identical SNPs and stated weighting policies; keep the multi-column weight-update tests in `tests/regression/test_kernel_regression.py`.
 
-**Evidence and verification.** source-inspected
-[src/ldsc/_regression/runner.py:_fit_h2_dataset](<../../../../src/ldsc/_regression/runner.py>); [src/ldsc/_regression/runner.py:_fit_rg_dataset](<../../../../src/ldsc/_regression/runner.py>); [src/ldsc/_regression/estimators.py:RG](<../../../../src/ldsc/_regression/estimators.py>); [docs/reference/regression-options.md](<../../../reference/regression-options.md>).
+**Evidence and verification.** actual kernel probe: synthetic two-column Hsq and RG fits before and after `30d53224`; simulations summarized in regression options Section 1.2
+[src/ldsc/_regression/fitting.py:_fit_h2_dataset](<../../../../src/ldsc/_regression/fitting.py>); [src/ldsc/_regression/fitting.py:_fit_rg_dataset](<../../../../src/ldsc/_regression/fitting.py>); [src/ldsc/_regression/estimators.py:Hsq._update_func](<../../../../src/ldsc/_regression/estimators.py>); [src/ldsc/_regression/estimators.py:RG](<../../../../src/ldsc/_regression/estimators.py>); [tests/regression/test_kernel_regression.py](<../../../../tests/regression/test_kernel_regression.py>); [docs/reference/regression-options.md](<../../../reference/regression-options.md>).
 
 Legacy implementation context: [`ldscore/regressions.py`](https://github.com/bulik/ldsc/blob/2fdeeb3b44379408794154993dbd6101b8946b7e/ldscore/regressions.py), [`ldscore/sumstats.py`](https://github.com/bulik/ldsc/blob/2fdeeb3b44379408794154993dbd6101b8946b7e/ldscore/sumstats.py).
 
@@ -640,14 +642,15 @@ The same Hsq inputs can be fitted by fixed-initial-weight WLS or iterative rewei
 
 **Legacy disposition.** Open without a fixing commit; reporter localizes a concrete legacy policy discrepancy.
 
-**LDSC3 assessment — Partial coverage.** LDSC3 standalone multi-annotation heritability uses old_weights=True (fixed initial-weight WLS), while RG constructs Hsq with its default False (iterative reweighting).
-This source-confirmed policy difference is separate from pairwise SNP intersection.
-The original dataset and reported sign reversal were not reproduced, and the difference alone does not establish which estimator policy is scientifically preferable.
+**LDSC3 assessment — Partial coverage.** The reporter localized the right code, and the cause is more specific than a policy choice: the iterative weight update that `rg` used for multi-column fits read the first coefficient as the total slope and the second as the intercept, which is correct only for one column.
+Commit `30d53224` corrects the update for every multi-column `rg` fit and weights the genetic-covariance fit with each trait's heritability on the summed-LD-score scale; one-column fits are unchanged bit for bit.
+In simulations the legacy update increased the standard deviation of the genetic-correlation estimate by 35% to 130%, while the corrected update matched exact per-SNP reweighting ([regression options, Section 1.2](<../../../reference/regression-options.md#12-genetic-correlation-rg>)).
+Standalone multi-annotation `h2` still uses fixed initial weights, so the two heritability fits can differ when the regression model does not hold; the original dataset and reported sign reversal were not reproduced.
 
-**Recommended prevention.** Define and validate the supported multi-annotation genetic-correlation weighting policy; use a matched-input regression test and document intended differences before changing it.
+**Recommended prevention.** Keep the multi-column weight-update tests in `tests/regression/test_kernel_regression.py`; compare `rg` and `h2` heritabilities only on matched SNPs and stated weighting policies.
 
-**Evidence and verification.** source-inspected
-[src/ldsc/_regression/runner.py:879](<../../../../src/ldsc/_regression/runner.py#L879>); [src/ldsc/_regression/estimators.py:LD_Score_Regression.__init__](<../../../../src/ldsc/_regression/estimators.py>); [src/ldsc/_regression/estimators.py:RG](<../../../../src/ldsc/_regression/estimators.py>).
+**Evidence and verification.** actual kernel probe: synthetic two-column Hsq and RG fits before and after `30d53224`; simulations summarized in regression options Section 1.2
+[src/ldsc/_regression/fitting.py:_fit_h2_dataset](<../../../../src/ldsc/_regression/fitting.py>); [src/ldsc/_regression/fitting.py:_fit_rg_dataset](<../../../../src/ldsc/_regression/fitting.py>); [src/ldsc/_regression/estimators.py:Hsq._update_func](<../../../../src/ldsc/_regression/estimators.py>); [src/ldsc/_regression/estimators.py:RG](<../../../../src/ldsc/_regression/estimators.py>); [tests/regression/test_kernel_regression.py](<../../../../tests/regression/test_kernel_regression.py>); [docs/reference/regression-options.md](<../../../reference/regression-options.md>).
 
 Legacy implementation context: [`ldscore/regressions.py`](https://github.com/bulik/ldsc/blob/2fdeeb3b44379408794154993dbd6101b8946b7e/ldscore/regressions.py), [`ldscore/sumstats.py`](https://github.com/bulik/ldsc/blob/2fdeeb3b44379408794154993dbd6101b8946b7e/ldscore/sumstats.py).
 

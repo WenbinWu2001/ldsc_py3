@@ -1,6 +1,6 @@
 # Regression Configuration Reference (Advanced)
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-07
 
 This document describes the tunable configuration of the regression module (`ldsc h2`, `ldsc rg`, `ldsc partitioned-h2`).
 **You do not need any of this for a standard run.**
@@ -80,6 +80,22 @@ The reported correlation is `rg = ρ_g / √(h²₁ · h²₂)`, so an `rg` run 
 single-trait `h2` regression per trait (each following Section 1.1). Only
 baseline LD scores are used for `rg`.
 
+**Weights with several baseline LD-score columns.**
+`rg` keeps every baseline LD-score column, and each of its heritability and genetic-covariance fits reweights twice from its own estimates, as single-annotation `h2` does.
+The weights approximate each SNP's expected statistic with one covariate, the summed LD score $\ell_{\text{tot}}(j) = \sum_C \ell(j, C)$: the fitted intercept plus the slope $\kappa = \sum_C b_C s_C$, where $b_C$ is the fitted slope of column $C$ and $s_C = \overline{N \ell(\cdot, C)} / \overline{N \ell_{\text{tot}}}$ is that column's share of the sample-size-weighted mean summed LD score over the regression SNPs.
+This approximation keeps the mean of the fitted statistic over the regression SNPs, and it is the form of the fixed weights of stratified LD score regression (S-LDSC; Finucane et al. 2015), with the fitted intercept in place of 1 and the fitted slopes in place of the mean-$\chi^2$ moment estimate.
+The genetic-covariance weights use each trait's SNP heritability on the same scale, $M_{\text{tot}} \sum_C \tau_C s_C$, which equals the SNP heritability when every share $s_C$ equals the count share $M_C / M_{\text{tot}}$; like the single-annotation value, it is clipped to $[0, 1]$.
+With one LD-score column every share is 1, and the weights are the single-annotation LDSC weights unchanged.
+Legacy LDSC read the first coefficient as the total slope and the second as the intercept in every model, so with several columns it used an annotation's coefficient as the intercept of the weights: its estimates stay consistent, but their variance is larger, and a trait's SNP heritability inside `rg` can disagree with `h2` on the same SNPs (legacy issues #207 and #323).
+Weights change the efficiency of the estimates, not their expectation, when the regression model holds; when it does not, different weights can move the estimates, so the heritability fits inside a multi-column `rg` can still differ from multi-annotation `h2`, which uses fixed weights (Section 1.3).
+
+*Validation (2026-12-07, commit `30d53224`).*
+The simulations used 60,000 independent SNPs, two LD-score columns, and two traits with fully overlapping samples, heritability intercepts of 1.2 and a genetic-covariance intercept of 0.96, with 150 replicates per setting and overcounting weights of 1, which are correct for independent SNPs.
+When each column's LD-score share equalled its count share, the standard deviation of the genetic-correlation estimate was 0.021 with these weights, 0.021 with exact per-SNP reweighting, 0.022 with fixed initial weights and 0.049 with the legacy update.
+With an LD-dense, strongly enriched second column, the same four values were 0.030, 0.030, 0.030 and 0.040.
+Every mean estimate was within 0.005 of the true value, and the mean block-jackknife standard errors were within about 10% of the replicate standard deviations.
+These simulations omit LD between regression SNPs and use only two columns; their scripts are not part of the repository.
+
 ### 1.3 Partitioned heritability (`partitioned-h2`)
 
 For a set of (possibly overlapping) annotations *C*
@@ -95,10 +111,8 @@ E[χ²_j]  =  N · Σ_C τ_C · ℓ(j, C)  +  intercept
 | `τ_C` | per-SNP heritability contribution of annotation *C* — the **coefficient** |
 | `enrichment` | `(proportion of h² in C) / (proportion of SNPs in C)`, overlap-aware |
 
-Multi-annotation models always use the "old" (legacy) regression weights, and
-the two-step estimator is **not applicable** (the kernel rejects it for
-`n_annot > 1`). Outlier control is therefore done with the `chisq_max` cap
-instead of the two-step estimator.
+Multi-annotation `h2` and `partitioned-h2` models use fixed regression weights computed once from the initial heritability estimate (legacy LDSC's "old" weights), and the two-step estimator is **not applicable** (the kernel rejects it for `n_annot > 1`).
+Outlier control is therefore done with the `chisq_max` cap instead of the two-step estimator.
 
 ### 1.4 Parameter reference
 
@@ -207,12 +221,12 @@ Public `estimate_h2` and `estimate_rg` return that `RegressionFit`; its `estimat
 
 ## 3. `rg` — genetic correlation
 
-Fits a single-trait `h2` regression per trait (Section 2 rules apply to those),
-then a cross-trait genetic-covariance regression per pair over the baseline LD
-scores.
+Fits a single-trait `h2` regression per trait, then a cross-trait genetic-covariance regression per pair over the baseline LD scores.
+Section 2 rules apply to the heritability fits except for the defaults this table states and, with several baseline LD-score columns, the regression weights.
 
 | Aspect | Default behavior |
 |---|---|
+| Regression weights | Every heritability and genetic-covariance fit reweights twice; with several baseline LD-score columns the weights project the fitted slopes onto the summed LD score (Section 1.2), unlike multi-annotation `h2`. |
 | Heritability intercepts | Estimated freely; `--intercept-h2` broadcasts a fixed value to every pair. |
 | Genetic-covariance intercept | Estimated freely; `--intercept-gencov` fixes the sample-overlap term. |
 | Two-step estimator | **On** for the genetic-correlation fit when single-annotation, `--two-step-cutoff` unset, and the heritability intercept is free → `twostep = 30` (matches legacy `estimate_rg`). |
@@ -334,7 +348,8 @@ estimator state.
 | Default partitioned cap | `max(0.001 · N.max(), 80)` | `_resolve_default_chisq_max` | Outlier cap for multi-annotation `h2` when `--chisq-max` is unset. |
 | Constrained heritability intercept | `1` | `Hsq.__null_intercept__` | Standard fixed heritability intercept, requested with `--intercept-h2 1`. |
 | Constrained genetic-covariance intercept | `0` | `RG`/`Gencov.__null_intercept__` | Standard fixed covariance intercept, requested with `--intercept-gencov 0`. |
-| `old_weights` | `True` iff `n_annot > 1` | `estimate_h2` | Forces legacy regression weights for partitioned models (newer weights unimplemented for `n_annot > 1`). |
+| `old_weights` | `True` iff `n_annot > 1` | `estimate_h2` | Fixed initial regression weights for multi-annotation `h2` and `partitioned-h2`; `rg` never sets it (Section 1.2). |
+| Reweightings | `2` | `IRWLS.irwls` | Weight updates after the initial weights in single-annotation `h2` and every `rg` fit; each uses the fitted intercept and the slopes projected onto the summed LD score (Section 1.2). |
 | Two-step mask | `χ² ≤ cutoff` (`h2`); `Z₁² ≤ cutoff and Z₂² ≤ cutoff` (`rg`) | `_regression/estimators.py` | Step-1 SNP selection (inclusive; legacy used `<`). |
 | `λ_GC` divisor | `0.4549` | `_regression/estimators.py` | `median(χ²)/0.4549`, the genomic-control inflation summary. |
 | Regression weights (`w_ld`) | from `regression_ld_scores` column | LD-score directory | Heteroscedasticity/LD weights; computed internally, not tunable. |
@@ -351,5 +366,4 @@ estimator state.
 | `partitioned-h2` (functional) | none | `max(0.001·N.max(), 80)` | estimated | common-SNP |
 | `partitioned-h2` (cell-type) | none | `max(0.001·N.max(), 80)` | estimated | common-SNP |
 
-All defaults reproduce legacy LDSC exactly, except that every `χ²` threshold is
-applied inclusively (`≤`) rather than with legacy's strict `<`.
+All defaults reproduce legacy LDSC exactly, except that every `χ²` threshold is applied inclusively (`≤`) rather than with legacy's strict `<`, and that an `rg` run with several baseline LD-score columns uses the fitted intercept in its regression weights (Section 1.2).

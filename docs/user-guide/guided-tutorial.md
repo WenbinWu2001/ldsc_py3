@@ -313,7 +313,7 @@ GENE002	GENEB	2	200001	220000	hg19
 
 The genes and coordinates above are fictional.
 Unlike BED intervals, `start` and `end` are one-based and inclusive, so the first row covers the one-based positions 100,001 to 110,000.
-Every row declares the same genome build, which must match the other inputs (hg19 here), and no gene coordinate catalog is packaged with LDSC3.
+Every row declares the same genome build, which must match the other inputs (hg19 here).
 
 LDSC3 turns each listed gene into its catalog interval, padded on each side; the command differs from the BED version only in its query options:
 

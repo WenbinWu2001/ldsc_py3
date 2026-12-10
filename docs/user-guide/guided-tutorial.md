@@ -1,6 +1,6 @@
 # Guided tutorial
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-10
 
 This tutorial runs one complete analysis with LDSC3, from raw summary statistics to SNP heritability, genetic correlation and partitioned heritability.
 It follows the main path only; each section links to the workflow page that covers the options, outputs and caveats in full.
@@ -291,8 +291,31 @@ With more than 100 query annotations, the query LD scores are split into numbere
 
 #### Gene lists as query annotations
 
-Query annotations can also be gene lists: plain-text files with one Ensembl gene ID or gene name per line and no header, each tested as a separate query.
-LDSC3 turns each gene into an interval from a gene coordinate file you supply, padded on each side; the command differs from the BED version only in its query options:
+Query annotations can also be gene lists, each tested as a separate query.
+A gene list is a plain-text file with no header and one gene identifier per line; for example, `pathway_A.txt`:
+
+```text
+GENE001
+GENE002
+```
+
+Each identifier must match a `gene_id` or an unambiguous `gene_name` in the gene coordinate catalog described next; prefer gene IDs, such as Ensembl gene IDs, because gene names can be shared.
+The file name without `.txt` becomes the query annotation name, here `pathway_A`.
+
+The gene coordinate catalog, which you supply, gives each gene's interval.
+It is a TSV file with a header and these six columns, in any order:
+
+```tsv
+gene_id	gene_name	chrom	start	end	genome_build
+GENE001	GENEA	1	100001	110000	hg19
+GENE002	GENEB	2	200001	220000	hg19
+```
+
+The genes and coordinates above are fictional.
+Unlike BED intervals, `start` and `end` are one-based and inclusive, so the first row covers the one-based positions 100,001 to 110,000.
+Every row declares the same genome build, which must match the other inputs (hg19 here), and no gene coordinate catalog is packaged with LDSC3.
+
+LDSC3 turns each listed gene into its catalog interval, padded on each side; the command differs from the BED version only in its query options:
 
 ```bash
 QUERY_GENE_LIST_SOURCES="/path/to/gene_lists/*.txt"
@@ -310,7 +333,7 @@ ldsc ldscore \
   --output-dir "${PARTITIONED_LDSCORE_DIR}"
 ```
 
-The gene coordinate file must use the same genome build as the other inputs, and `--padding-bp 100000` adds 100 kb on each side of every gene.
+`--padding-bp 100000` adds 100 kb on each side of every gene.
 See [cell-type enrichment](workflows/cell-type-enrichment.md#route-b-one-gene-list-per-cell-type) for the full gene-list route, and [gene lists](../reference/formats/gene-lists.md) for the file formats.
 
 ### Step 2: estimate partitioned heritability

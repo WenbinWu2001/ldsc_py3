@@ -1,6 +1,6 @@
 # Cell-type enrichment
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-10
 
 Cell-type enrichment asks which cell types' annotations carry more trait heritability than the baseline annotations explain.
 Each cell type becomes one query annotation, for example the SNPs near its specifically expressed genes or inside its open-chromatin peaks.
@@ -69,7 +69,27 @@ SUMSTATS_FILE="/path/to/munged/${TRAIT_NAME}.parquet"
 RESULT_ROOT="/path/to/results/cell_type_enrichment"
 ```
 
-Each gene-list file holds one Ensembl gene ID or gene name per line, without a header, and each matched file is tested as a separate query.
+Each gene list is a plain-text file with no header and one gene identifier per line, and each matched file is tested as a separate query; for example, `cell_type_A.txt`:
+
+```text
+GENE001
+GENE002
+```
+
+Each identifier must match a `gene_id` or an unambiguous `gene_name` in the gene coordinate catalog; prefer gene IDs, such as Ensembl gene IDs, because gene names can be shared.
+The file name without `.txt` becomes the query annotation name, here `cell_type_A`.
+
+The gene coordinate catalog, which you supply with `--gene-coordinate-file`, is a TSV or `.tsv.gz` file with a header and these six columns, in any order:
+
+```tsv
+gene_id	gene_name	chrom	start	end	genome_build
+GENE001	GENEA	1	100001	110000	hg19
+GENE002	GENEB	2	200001	220000	hg19
+```
+
+The genes and coordinates above are fictional.
+Unlike BED intervals, `start` and `end` are one-based and inclusive, so the first row covers the one-based positions 100,001 to 110,000.
+
 The file format and name rules are in [gene-list LD scores](gene-list-ld-scores.md) and [gene lists](../../reference/formats/gene-lists.md).
 
 ### Step 1: compute LD scores

@@ -1,6 +1,6 @@
 # Performance Measurements
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-10
 
 This page records the measurements behind the package's resource guidance, each with its date, revision and limits.
 The raw reports and probe scripts are kept outside the repository; the summaries below are the in-repository record.
@@ -142,3 +142,28 @@ Active fragments totaled about 257 MiB across all 22 files, and sampled workload
 Because the replays omitted reference preparation and computation, they do not establish production memory savings or a smaller safe memory request.
 The integrated implementation is also covered by local tests with small PLINK and R² matrix calculations, including metadata parity and failure cleanup ([`test_direct_batch_staging.py`](../../../tests/ldscore/test_direct_batch_staging.py)); the raw replay report is kept outside the repository.
 
+## Quantile heritability alignment
+
+Longleaf runs on 2026-12-10 compared `quantile-h2` before (`75438d1`) and after (`a972324`) the identity-store changes described in [exact global quantiles](../design/memory-and-cpu.md#exact-global-quantiles).
+Each run used one baseline-only fitted model in `rsid` mode, about 10 million rows in each of the fitted-annotation, reference-metadata and target tables, 5,961,159 common reference SNPs, 346,478 target-eligible SNPs and five quantiles, on a `general` node with 2 CPUs and the identity database on NFS-mounted storage.
+A profiler recorded the wall time of each step in one process.
+
+| Step | Before (s) | After (s) |
+| --- | ---: | ---: |
+| Python startup | 41 | 34 |
+| Annotation read and staging | 200 | 272 |
+| Reference metadata parse and insert | 63 | 152 |
+| Reference SNP identity update pass | 178 | 0 |
+| Fitted-annotation identities read and insert | 214 | 114 |
+| Target parse and insert | 638 | 129 |
+| Six alignment checks | 606 | 37 |
+| All-SNP and common-SNP counts | 498 | 9 |
+| Common-SNP join and two annotation passes | 841 | 107 |
+| Other | 7 | 9 |
+| Total | 3,285 | 863 |
+
+A second run of the same changes on another node took 809 s; the annotation step, which the changes did not touch, accounted for most of the difference.
+Peak resident memory of the process was 727 MB before and 719 MB after (`/usr/bin/time -v`); the scheduler's job peak, which includes the page cache of the identity database, was 2.9 GB before and 4.1 GB after.
+`quantile_h2.tsv` and `standardized_coefficients.tsv` were byte-identical across all runs, and the alignment diagnostics matched after decompression; the runs had no alignment issues.
+Before the changes, the profile showed that most of the time went to waiting on the file server rather than to CPU: one check spent 389 s of wall time on 34 s of CPU, because every new SQLite lock dropped the NFS client's cached pages of the database.
+Each version ran once per node, so the numbers show the size of the gain rather than a stable runtime; local storage, other models and identity modes were not measured.

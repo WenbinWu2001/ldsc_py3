@@ -1,9 +1,19 @@
 # Status
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-10
 
-Branch `restructure`; checked on 2026-12-07.
+Branch `restructure`; checked on 2026-12-10.
 Nothing below is in progress; each open item needs the user's go-ahead.
+
+## Completed: faster `quantile-h2` alignment with unchanged results and memory (2026-12-10)
+
+The user asked on 2026-12-10 to speed up `quantile-h2` without changing its results or raising its memory bound (8 MiB SQLite page cache, bounded chunked reads).
+
+- `a972324`: the identity store builds each SNP identity before insert, checks alignment issues by an index walk before the source-order scan, answers the common-SNP counts from a covering `(effective_snp_id, MAF)` index, and joins the common SNPs once; the scratch database has no journal or fsync and keeps one exclusive lock.
+  [Exact global quantiles](docs/dev/design/memory-and-cpu.md#exact-global-quantiles) describes the design.
+- The user chose to create the indexes before insert, as `c6f4b2c` does for the rsID join, rather than after the load (575 s instead of 809 s on the same data), because building an index after the load sorts through temporary files in the system temporary directory.
+  The user declined a separate fast path for already aligned inputs.
+- Evidence: a whole-genome Longleaf run took 863 s instead of 3,285 s with byte-identical result files and 719 MB instead of 727 MB peak process memory ([performance](docs/dev/validation/performance.md#quantile-heritability-alignment)); 13 local error and diagnostic cases gave identical messages and diagnostics before and after; full pytest passed (3,184).
 
 ## Completed: regression formulas checked against the LDSC papers; multi-column `rg` weights fixed (2026-12-07)
 

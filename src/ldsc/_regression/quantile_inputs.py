@@ -100,7 +100,7 @@ def _infer_keys(store, frame, mode, role, diagnostics, reference_source):
 def _alignment(target, bundle, ldscores, store, diagnostics, reference_paths, target_paths):
     mode = ldscores.snp_identifier
     reference_source, target_source = ",".join(reference_paths), ",".join(target_paths)
-    invalid_maf = 0
+    invalid_maf, allele_error = 0, None
     for path in reference_paths:
         for frame in reference_chunks([path]):
             if is_allele_aware_mode(mode) and not {"A1", "A2"}.issubset(frame.columns):
@@ -115,6 +115,16 @@ def _alignment(target, bundle, ldscores, store, diagnostics, reference_paths, ta
             invalid_maf += int(bad.sum())
             diagnostics.append(frame.loc[bad], role="reference_metadata", source=reference_source, issue="missing_maf",
                                action="fatal", details="MAF must be finite for every intersected reference SNP")
+            if invalid_maf or allele_error:
+                continue  # the run fails after the read; the remaining rows are only checked for MAF
+            try:
+                frame["effective_snp_id"] = identity_key_series(frame, mode, context="reference metadata").astype(str)
+            except LDSCInputError as error:
+                # Invalid alleles fail only after every MAF is checked, so a MAF error takes precedence.
+                allele_error = error
+                continue
+            frame["base_key"] = identity_key_series(frame, identity_base_mode(mode),
+                                                    context="reference metadata base identity").astype(str)
             store.append("reference", frame)
     if invalid_maf:
         raise LDSCInputError(
@@ -123,12 +133,8 @@ def _alignment(target, bundle, ldscores, store, diagnostics, reference_paths, ta
             "--ref-metadata-sources to that matching metadata; do not replace unknown frequencies with zero. "
             f"See {diagnostics.path} for the affected SNP rows."
         )
-    for frame in store.frames("SELECT * FROM reference ORDER BY ordinal"):
-        keys = identity_key_series(frame, mode, context="reference metadata").astype(str)
-        bases = identity_key_series(frame, identity_base_mode(mode), context="reference metadata base identity").astype(str)
-        store.db.executemany("UPDATE reference SET effective_snp_id=?, base_key=? WHERE ordinal=?",
-                             zip(keys, bases, map(int, frame.ordinal)))
-    store.db.commit()
+    if allele_error:
+        raise allele_error
     if store.duplicates(diagnostics, "reference", reference_source):
         raise LDSCInputError(
             "quantile-h2 reference metadata has duplicate effective SNP identities."
@@ -161,7 +167,7 @@ def _alignment(target, bundle, ldscores, store, diagnostics, reference_paths, ta
             "https://wenbinwu2001.github.io/ldsc_py3/user-guide/troubleshooting.html#quantile-h2-fitted-model-or-resupplied-sources-do-not-verify."
         )
     intersection = "EXISTS (SELECT 1 FROM fitted f WHERE f.effective_snp_id=r.effective_snp_id)"
-    n_all = store.scalar(f"SELECT count(*) FROM reference r WHERE {intersection}")
+    n_all = store.scalar(f"SELECT count(*) FROM reference r INDEXED BY reference_identity WHERE {intersection}")
     _validate_universe(ldscores, "all", n_all)
     for path in target_paths:
         for chunk, frame in enumerate(target_chunks([path], target.column, target.missing)):
@@ -195,7 +201,8 @@ def _alignment(target, bundle, ldscores, store, diagnostics, reference_paths, ta
             "Other causes & fixes: "
             "https://wenbinwu2001.github.io/ldsc_py3/user-guide/troubleshooting.html#quantile-h2-fitted-model-or-resupplied-sources-do-not-verify."
         )
-    n_common = store.scalar(f"SELECT count(*) FROM reference r WHERE MAF>=? AND {intersection}", (threshold,))
+    n_common = store.scalar(f"SELECT count(*) FROM reference r INDEXED BY reference_identity WHERE MAF>=? AND {intersection}",
+                            (threshold,))
     _validate_universe(ldscores, "common", n_common)
     return threshold, n_common
 
@@ -249,10 +256,11 @@ def prepare_quantile_statistics(annotation_config, target, ref_metadata_sources,
         label="reference metadata", allow_chromosome_suite=True)
     targets = resolve_file_group(split_cli_path_tokens(target.sources),
         label="target annotation", allow_chromosome_suite=True)
-    with QuantileIdentityStore(workspace.path / "quantile-identities.sqlite") as store:
+    with QuantileIdentityStore(workspace.path / "quantile-identities.sqlite",
+                               base_lookup=is_allele_aware_mode(ldscores.snp_identifier)) as store:
         threshold, n_common = _alignment(target, bundle, ldscores, store, diagnostics, references, targets)
-        joins = "FROM fitted f JOIN reference r ON r.effective_snp_id=f.effective_snp_id JOIN target t ON t.effective_snp_id=r.effective_snp_id WHERE r.MAF>=?"
-        n_eligible = store.scalar(f"SELECT count(*) {joins} AND NOT t.target_excluded", (threshold,))
+        store.materialize_common(bundle.chromosomes, threshold)
+        n_eligible = store.scalar("SELECT count(*) FROM common WHERE NOT target_excluded")
         target_vector = np.empty(n_eligible, dtype=np.float64)
         offset = 0
         p = len(model.annotation_names)
@@ -260,7 +268,7 @@ def prepare_quantile_statistics(annotation_config, target, ref_metadata_sources,
         products, seen = np.zeros((p, p)), 0
         same_name_mismatch = False
         target_index = model.annotation_names.index(target.column) if target.column in model.annotation_names else None
-        for values, aligned in _common_values(bundle, model.annotation_names, store, joins, threshold):
+        for values, aligned in _common_values(bundle, model.annotation_names, store):
             n = len(values)
             local_mean = values.mean(axis=0)
             centered = values - local_mean
@@ -289,7 +297,7 @@ def prepare_quantile_statistics(annotation_config, target, ref_metadata_sources,
         del target_vector
         quantile_sums = np.zeros((p, q))
         counts = np.zeros(q, dtype=np.int64)
-        for values, aligned in _common_values(bundle, model.annotation_names, store, joins, threshold):
+        for values, aligned in _common_values(bundle, model.annotation_names, store):
             eligible = ~aligned.target_excluded.to_numpy(dtype=bool)
             target_values = aligned.target_value.to_numpy(dtype=np.float64)[eligible]
             labels = np.searchsorted(bounds[1:], target_values, side="left")
@@ -306,10 +314,11 @@ def prepare_quantile_statistics(annotation_config, target, ref_metadata_sources,
                                   n_common, n_common - n_eligible, references, targets, threshold)
 
 
-def _common_values(bundle, names, store, joins, threshold):
+def _common_values(bundle, names, store):
     """Yield one bounded aligned tile, releasing it before the next read."""
     for chrom in bundle.chromosomes:
-        for aligned in store.frames(f"SELECT f.annotation_row,t.target_value,t.target_excluded {joins} AND f.shard=? ORDER BY f.annotation_row", (threshold, chrom)):
+        for aligned in store.frames("SELECT annotation_row,target_value,target_excluded FROM common WHERE shard=? "
+                                    "ORDER BY annotation_row", (chrom,)):
             if aligned.empty:
                 continue
             values = bundle.read(chrom, rows=aligned.annotation_row.to_numpy(dtype=np.int64), columns=names).astype(np.float64)

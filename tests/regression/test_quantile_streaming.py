@@ -108,6 +108,52 @@ def test_bounded_reads_and_released_chromosome_arrays(workflow):
     serial_calculation(_observe_quantile_reads)(workflow.args)
 
 
+def _plan_identity_queries(args):
+    """Run quantile-h2 and return the query plan of every identity-store query and the page cache at close."""
+    import sqlite3
+    from unittest.mock import patch
+
+    plans, cache_sizes = [], []
+
+    class PlannedCursor(sqlite3.Cursor):
+        def execute(self, sql, params=()):
+            if sql.lstrip().upper().startswith(("SELECT", "WITH", "INSERT")):
+                plan = sqlite3.Cursor(self.connection).execute(f"EXPLAIN QUERY PLAN {sql}", params)
+                plans.extend((sql, row[-1]) for row in plan)
+            return super().execute(sql, params)
+
+    class PlannedConnection(sqlite3.Connection):
+        def cursor(self, factory=PlannedCursor):
+            return super().cursor(factory)
+
+        def execute(self, sql, params=()):  # the C implementation does not call cursor()
+            return self.cursor().execute(sql, params)
+
+        def close(self):
+            cache_sizes.append(sqlite3.Cursor(self).execute("PRAGMA cache_size").fetchone()[0])
+            super().close()
+
+    connect = sqlite3.connect
+    with patch.object(sqlite3, "connect", lambda path, **kwargs: connect(path, factory=PlannedConnection, **kwargs)):
+        result = run_quantile_h2_from_args(args)
+    np.testing.assert_allclose(result.quantile_h2.h2_obs, [.45, .35])
+    return plans, cache_sizes
+
+
+def test_identity_queries_walk_indexes_within_the_page_cache(workflow):
+    """No identity query sorts into a temporary B-tree or builds an automatic index.
+
+    Both would hold whole-genome identity columns outside the 8 MiB page cache.
+    """
+    from ldsc._runtime.serial_calculation import serial_calculation
+
+    plans, cache_sizes = serial_calculation(_plan_identity_queries)(workflow.args)
+
+    assert cache_sizes == [-8192]
+    assert {"SELECT", "WITH"} & {sql.lstrip().split()[0].upper() for sql, _ in plans}
+    assert [(sql, detail) for sql, detail in plans if "TEMP B-TREE" in detail or "AUTOMATIC" in detail] == []
+
+
 def test_omitted_alleles_require_globally_unique_reference_bases(workflow):
     write_quantile_ldscores(workflow.root, snp_identifier="rsid_allele_aware", overwrite=True)
     path = workflow.root / "ref.tsv"
@@ -148,6 +194,120 @@ def test_allele_aware_fit_names_reference_metadata_without_alleles(workflow):
     message = str(error.value)
     assert f"reference metadata '{workflow.root / 'ref.tsv'}'" in message and "rsid_allele_aware" in message
     assert "chr<N>_meta.tsv.gz" in message and "ldscore --export-ref-metadata" in message
+
+
+def _issue_rows(args):
+    """Return the alignment issue table as text, one list of SNP_ALIGNMENT_ISSUE_COLUMNS values per row."""
+    path = Path(args.output_dir) / "diagnostics/snp_alignment_issues.tsv.gz"
+    return pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False).values.tolist()
+
+
+def test_invalid_maf_rows_are_reported_before_failing(workflow):
+    path = workflow.root / "ref.tsv"
+    frame = pd.read_csv(path, sep="\t", dtype=str)
+    frame.loc[1, "MAF"], frame.loc[3, "MAF"] = "NA", "inf"
+    frame.to_csv(path, sep="\t", index=False)
+
+    with pytest.raises(LDSCInputError) as error:
+        run_quantile_h2_from_args(workflow.args)
+
+    issues = Path(workflow.args.output_dir) / "diagnostics/snp_alignment_issues.tsv.gz"
+    assert str(error.value) == (
+        "quantile-h2 reference metadata contains missing or nonfinite MAF values in 2 SNP rows. "
+        "Restore the original SNP frequencies from the panel used for the fit and set "
+        "--ref-metadata-sources to that matching metadata; do not replace unknown frequencies with zero. "
+        f"See {issues} for the affected SNP rows."
+    )
+    # The rows fail before any SNP identity is built, so effective_snp_id stays empty.
+    details = "MAF must be finite for every intersected reference SNP"
+    assert _issue_rows(workflow.args) == [
+        ["reference_metadata", str(path), "2", "20", "rs2", "", "", "", "missing_maf", "fatal", details],
+        ["reference_metadata", str(path), "2", "40", "rs4", "", "", "", "missing_maf", "fatal", details],
+    ]
+
+
+def test_excluded_rows_are_reported_in_stage_and_source_order(workflow):
+    def extend(name, rows):
+        path = workflow.root / name
+        frame = pd.read_csv(path, sep="\t")
+        pd.concat([frame, pd.DataFrame(rows, columns=frame.columns)]).to_csv(path, sep="\t", index=False)
+        return str(path)
+
+    # Each pair is written in descending SNP identity order (rs8 > rs7, rs9 > rs5, rs6 > rs10),
+    # so the report must follow the source rows rather than the order of an identity index.
+    extend("annotations.tsv", [[1, 50, "rs8", 0, 1, 0], [2, 60, "rs7", 0, 1, 0]])
+    reference = extend("ref.tsv", [[1, 90, "rs9", 0.2], [2, 95, "rs5", 0.2]])
+    target = extend("target.tsv", [[2, 70, "rs6", 1], [1, 80, "rs10", 1]])
+
+    result = run_quantile_h2_from_args(workflow.args)
+
+    np.testing.assert_allclose(result.quantile_h2.h2_obs, [.45, .35])
+    fitted = ["fitted_annotations", "resupplied annotation sources"]
+    absent = ["missing_reference_metadata", "excluded"]
+    assert _issue_rows(workflow.args) == [
+        [*fitted, "1", "50", "rs8", "", "", "rs8", *absent, "annotation SNP is absent from reference metadata"],
+        [*fitted, "2", "60", "rs7", "", "", "rs7", *absent, "annotation SNP is absent from reference metadata"],
+        ["reference_metadata", reference, "1", "90", "rs9", "", "", "rs9", "missing_baseline_annotation", "excluded",
+         "reference SNP is outside the fitted annotation SNP grid"],
+        ["reference_metadata", reference, "2", "95", "rs5", "", "", "rs5", "missing_baseline_annotation", "excluded",
+         "reference SNP is outside the fitted annotation SNP grid"],
+        ["target_annotation", target, "2", "70", "rs6", "", "", "rs6", *absent, "target SNP is absent from reference metadata"],
+        ["target_annotation", target, "1", "80", "rs10", "", "", "rs10", *absent, "target SNP is absent from reference metadata"],
+    ]
+
+
+@pytest.mark.parametrize("case", ["first_invalid_alleles", "invalid_maf", "second_file_without_alleles"])
+def test_reference_checks_keep_their_precedence_across_files(workflow, case):
+    """An allele error is reported only after every reference file was read and every MAF checked."""
+    write_quantile_ldscores(workflow.root, snp_identifier="rsid_allele_aware", overwrite=True)
+    frame = pd.read_csv(workflow.root / "ref.tsv", sep="\t")
+    frame["A1"], frame["A2"] = "A", "C"
+    frame["A2"] = frame.A2.astype(object)
+    frame.loc[1, "A2"] = np.nan  # missing_allele, in the first file
+    frame.loc[2, "A2"] = "A"  # identical alleles (invalid_allele), in the second file
+    first, second = workflow.root / "ref.part1.tsv", workflow.root / "ref.part2.tsv"
+    frame.iloc[:2].to_csv(first, sep="\t", index=False)
+    rest = frame.iloc[2:].copy()
+    if case == "invalid_maf":
+        rest.loc[3, "MAF"] = np.nan
+    if case == "second_file_without_alleles":
+        rest = rest.drop(columns=["A1", "A2"])
+    rest.to_csv(second, sep="\t", index=False, na_rep="NA")
+    workflow.args.ref_metadata_sources = [str(first), str(second)]
+
+    with pytest.raises(LDSCInputError) as error:
+        run_quantile_h2_from_args(workflow.args)
+
+    message = str(error.value)
+    if case == "first_invalid_alleles":
+        assert message.startswith(
+            "Cannot build allele-aware SNP identity for reference metadata: "
+            "invalid A1/A2 rows were found (missing_allele). "
+        )
+        assert _issue_rows(workflow.args) == []
+    elif case == "invalid_maf":
+        assert message.startswith("quantile-h2 reference metadata contains missing or nonfinite MAF values in 1 SNP rows. ")
+        assert _issue_rows(workflow.args) == [[
+            "reference_metadata", f"{first},{second}", "2", "40", "rs4", "A", "C", "", "missing_maf", "fatal",
+            "MAF must be finite for every intersected reference SNP",
+        ]]
+    else:
+        assert message.startswith(f"quantile-h2 reference metadata '{second}' does not have both A1 and A2")
+
+
+def test_numeric_rsids_in_reference_metadata_match_text_identities(workflow):
+    """A reference SNP column read as integers matches the same SNPs as the text identifiers of the other sources."""
+    for name in ("annotations.tsv", "target.tsv", "ref.tsv"):
+        path = workflow.root / name
+        frame = pd.read_csv(path, sep="\t")
+        frame["SNP"] = frame.SNP.str.removeprefix("rs")
+        frame.to_csv(path, sep="\t", index=False)
+    assert pd.read_csv(workflow.root / "ref.tsv", sep="\t").SNP.dtype == np.int64
+
+    result = run_quantile_h2_from_args(workflow.args)
+
+    np.testing.assert_allclose(result.quantile_h2.h2_obs, [.45, .35])
+    assert result.quantile_h2.n_snps.tolist() == [3, 1]
 
 
 @pytest.mark.parametrize("snp_identifier", ["rsid", "rsid_allele_aware"])

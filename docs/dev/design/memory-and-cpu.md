@@ -1,6 +1,6 @@
 # Memory and CPU efficiency design
 
-Last updated on: 2026-11-18
+Last updated on: 2026-12-10
 
 <a id="annotation-and-workflow-memory-design"></a>
 
@@ -588,6 +588,16 @@ Parallelizing independent pairs across processes was identified as the larger po
 [`_regression/quantile_inputs.py`](../../../src/ldsc/_regression/quantile_inputs.py) and [`_regression/quantile_storage.py`](../../../src/ldsc/_regression/quantile_storage.py) reconstruct the validated common reference SNPs with bounded annotation/reference/target reads and narrow SQLite row locators.
 Reference/target duplicates remain fatal globally, including base-key uniqueness when omitted alleles must be inferred.
 External targets retain float64 values and raw missing-token semantics; they are separate from ordinary packed-binary/dense-float32 annotation storage.
+
+The row locators live in one SQLite file in the run's `ScratchWorkspace`, with an 8 MiB page cache.
+Each SNP identity is built while its chunk is read and is inserted with its row, so no second pass rewrites the reference table.
+The indexes exist before the first insert and are maintained as rows arrive: building an index after the load would sort through SQLite temporary files in the system temporary directory, or in memory under `temp_store=MEMORY`.
+No query sorts into a temporary B-tree or builds an automatic index; [`test_quantile_streaming.py`](../../../tests/regression/test_quantile_streaming.py) checks every query plan.
+Each alignment check first walks an index in index order, which reads each page once; the scan in source order that writes the diagnostics, and probes the other tables once per row, runs only when a row matches.
+The reference identity index also holds `MAF`, so the common-SNP conditions are answered from that index alone.
+The common SNPs are joined once into a table keyed by chromosome and annotation row, which both annotation passes read in that order.
+The file is private to the run and discarded with the workspace, so it is written without a rollback journal or fsync and holds one exclusive lock for the whole run.
+On NFS each new lock drops the client's cached pages of the file, which would send every later random read to the server.
 
 The first annotation pass accumulates full-common sums, overlap products, stable centered mean/M2 statistics, and the permitted eligible target vector.
 It validates original model aggregates, sorts that vector to obtain the existing **exact global** boundaries, and releases it.

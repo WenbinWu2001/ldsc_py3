@@ -1,9 +1,22 @@
 """Bounded source parsing and exact disk-backed quantile identity alignment.
 
 SQLite stores narrow identity/row mappings, never fitted annotation matrices.
-Its indices are maintained incrementally; queries traverse existing indices
-without temporary sorts. All database files belong to the analysis workspace,
-and the page cache is limited to 8 MiB. Diagnostics stream to persistent gzip.
+All database files belong to the analysis workspace, and the page cache is
+limited to 8 MiB. Diagnostics stream to persistent gzip.
+
+Indices exist before rows are inserted and are maintained incrementally:
+building one after the load would sort through temporary files outside the
+workspace, or in memory under ``temp_store=MEMORY``. Queries traverse indices
+without temporary sorts. Each issue check first walks an index in index order,
+which reads each page once, and scans the rows in source order, probing the
+other tables once per row, only when a row matches. The common SNPs are joined
+once into a table that both annotation passes read in annotation row order.
+
+The database is a private scratch file that the workspace discards after the
+run, so it is written without a rollback journal or fsync. It holds one
+exclusive lock for the whole run: on NFS each new lock drops the client's
+cached pages of the file, which turns every later random read into a server
+round trip.
 """
 
 import gzip
@@ -194,18 +207,28 @@ class QuantileIdentityStore:
     row locations point into the annotation bundle; numeric values stay there.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, base_lookup):
+        """Create the store at ``path``.
+
+        ``base_lookup`` adds the reference base-identity index that resolves
+        omitted alleles; only allele-aware modes need it, since a base mode's
+        base identity is its effective identity.
+        """
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA cache_size=-8192")
         self.db.execute("PRAGMA temp_store=MEMORY")
-        self.db.execute("PRAGMA journal_mode=DELETE")
+        self.db.execute("PRAGMA journal_mode=OFF")
+        self.db.execute("PRAGMA synchronous=OFF")
+        self.db.execute("PRAGMA locking_mode=EXCLUSIVE")
         common = "ordinal INTEGER PRIMARY KEY, effective_snp_id TEXT, CHR TEXT, POS INTEGER, SNP TEXT, A1 TEXT, A2 TEXT"
-        for table, extra in (("reference", ", base_key TEXT, MAF REAL"),
-                             ("fitted", ", shard TEXT, annotation_row INTEGER"),
-                             ("target", ", target_value REAL, target_excluded INTEGER")):
+        # MAF in the reference identity index answers every common-SNP condition from the index alone.
+        for table, extra, key in (("reference", ", base_key TEXT, MAF REAL", "effective_snp_id, MAF"),
+                                  ("fitted", ", shard TEXT, annotation_row INTEGER", "effective_snp_id"),
+                                  ("target", ", target_value REAL, target_excluded INTEGER", "effective_snp_id")):
             self.db.execute(f"CREATE TABLE {table} ({common}{extra})")
-            self.db.execute(f"CREATE INDEX {table}_identity ON {table}(effective_snp_id)")
-        self.db.execute("CREATE INDEX reference_base ON reference(base_key)")
+            self.db.execute(f"CREATE INDEX {table}_identity ON {table}({key})")
+        if base_lookup:
+            self.db.execute("CREATE INDEX reference_base ON reference(base_key)")
         self.db.execute("CREATE INDEX fitted_location ON fitted(shard, annotation_row)")
         self.next_rows = dict.fromkeys(("reference", "fitted", "target"), 0)
 
@@ -218,6 +241,23 @@ class QuantileIdentityStore:
         # Pandas' default sqlite writer builds Python rows only for this chunk.
         frame.to_sql(table, self.db, if_exists="append", index=False)
 
+    def materialize_common(self, chromosomes, threshold):
+        """Join the fitted, reference and target rows of the common SNPs once, in annotation row order.
+
+        Each fitted row matches at most one reference and one target row, since
+        their duplicate identities are fatal, so ``(shard, annotation_row)`` is
+        the primary key of the result and the later passes read it in that order.
+        """
+        self.db.execute("CREATE TABLE common (shard TEXT, annotation_row INTEGER, target_value REAL, "
+                        "target_excluded INTEGER, PRIMARY KEY (shard, annotation_row)) WITHOUT ROWID")
+        for chrom in chromosomes:
+            self.db.execute(
+                "INSERT INTO common SELECT f.shard, f.annotation_row, t.target_value, t.target_excluded "
+                "FROM fitted f JOIN reference r ON r.effective_snp_id=f.effective_snp_id "
+                "JOIN target t ON t.effective_snp_id=r.effective_snp_id "
+                "WHERE r.MAF>=? AND f.shard=? ORDER BY f.annotation_row", (threshold, chrom))
+        self.db.commit()
+
     def frames(self, sql, params=()):
         """Read a bounded cursor without collecting the complete result."""
         yield from pd.read_sql_query(sql, self.db, params=params, chunksize=ROW_CHUNK_SIZE)
@@ -225,8 +265,17 @@ class QuantileIdentityStore:
     def scalar(self, sql, params=()):
         return self.db.execute(sql, params).fetchone()[0]
 
-    def issues(self, diagnostics, table, condition, *, role, source, issue, action, details, params=()):
-        """Stream matching rows in source order and return their count."""
+    def issues(self, diagnostics, table, condition, *, role, source, issue, action, details, params=(), index=None):
+        """Stream matching rows in source order and return their count.
+
+        ``condition`` may read only the columns of ``index`` (default: the
+        table's identity index) and the ordinal. That index is walked in index
+        order first, which reads each page once; the source-order scan, which
+        probes the other tables once per row, runs only if a row matches.
+        """
+        index = index or f"{table}_identity"
+        if not self.scalar(f"SELECT EXISTS (SELECT 1 FROM {table} r INDEXED BY {index} WHERE {condition})", params):
+            return 0
         total = 0
         for frame in self.frames(f"SELECT r.* FROM {table} r WHERE {condition} ORDER BY r.ordinal", params):
             diagnostics.append(frame, role=role, source=source, issue=issue, action=action, details=details)
@@ -239,7 +288,8 @@ class QuantileIdentityStore:
                            f"EXISTS (SELECT 1 FROM {table} s WHERE s.{column}=r.{column} AND s.ordinal!=r.ordinal)",
                            role="reference_metadata" if table == "reference" else "target_annotation", source=source,
                            issue="ambiguous_allele_inference" if base else "duplicate_identity", action="fatal",
-                           details="reference base identity is not unique" if base else "effective SNP identity occurs more than once")
+                           details="reference base identity is not unique" if base else "effective SNP identity occurs more than once",
+                           index="reference_base" if base else None)
 
     def __enter__(self):
         return self

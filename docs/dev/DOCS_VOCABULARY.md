@@ -1,6 +1,6 @@
 # Documentation Vocabulary
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 This is the glossary of the LDSC3 documentation.
 Each term below has one meaning and one wording across the user guide, the reference, the developer guide, the README, docstrings, command help and messages.
@@ -83,7 +83,7 @@ On each page that names S-LDSC, the first mention gives the full name and citati
 | gene list | A file of gene identifiers that becomes one query annotation. | "gene set" for the file, "pathway file" | `--query-annot-gene-list-sources` | |
 | gene coordinate catalog | The table of one-based gene coordinates that resolves gene identifiers to intervals. | "gene catalog", "coordinate catalog", "gene annotation file" | `--gene-coordinate-file` | |
 | control gene list | A gene list added to the baseline as column `gene_control`. | "background genes" | `--control-gene-list-file` | |
-| padding | Base pairs added on both sides of each gene interval. | "flank", "window" | `--padding-bp` | |
+| padding | Base pairs added to both ends of each query interval, a BED interval or a gene interval, before covered SNPs are found. It is added to the coordinates as supplied, so BED intervals that already include padding take `--padding-bp 0`. | "flank", "window" | `--padding-bp`; `padding_bp` | |
 | query batch | The query annotations computed together in one LD-score pass. | "chunk" | `--query-batch-size` | |
 | annotation result | The Python object `run_annotate()` returns: a record of the files one `annotate` run wrote. It owns no files and needs no closing; `prepared_in(directory)` prepares those files for reading as an `AnnotationBundle`. | "live shard handle", "returned bundle", "persistent output/source references", "saved `run_annotate` result"; "bundle" for this object | `AnnotationResult`; `AnnotationResult.prepared_in` | |
 

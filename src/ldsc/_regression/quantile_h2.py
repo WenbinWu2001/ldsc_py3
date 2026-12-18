@@ -524,9 +524,11 @@ def add_quantile_h2_arguments(parser: argparse.ArgumentParser) -> None:
     genes.add_argument(
         '--padding-bp', type=int, default=0, metavar='BP',
         help=(
-            'Extend BED intervals or gene boundaries by this many base pairs at both ends before finding covered '
-            'SNPs. Default: 0. Use the original LD-score setting; not applicable to prebuilt annotation tables. '
-            'Use 0 for BED files that already include the padding used in the fitted model; avoid double padding.'
+            'Add this many base pairs to both ends of every reconstructed query interval before finding covered '
+            'SNPs. Applies to BED intervals (--query-annot-bed-sources) and gene intervals '
+            '(--query-annot-gene-list-sources); ignored for prebuilt annotation tables and baseline-only fits. '
+            'Default: 0, so intervals are used as given. Reproduce the original LD-score setting. Set to 0 if '
+            'your BED intervals are already padded, to avoid double padding.'
         ),
     )
     genes.add_argument(

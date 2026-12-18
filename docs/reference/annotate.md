@@ -1,6 +1,6 @@
 # `annotate`
 
-Last updated on: 2026-11-18
+Last updated on: 2026-12-18
 
 `ldsc annotate` projects BED intervals or gene lists onto an annotation SNP grid and writes reusable query annotation files.
 This page is the exact contract; the task guide is [Create reusable SNP annotations](../user-guide/workflows/annotations.md), and every option is listed by `ldsc annotate --help`.
@@ -17,7 +17,7 @@ A run takes exactly one query route, exactly one annotation SNP grid, and `--out
 | `--ref-snp-annot-sources` | Annotation grid: existing annotation files define the SNP rows, and their baseline values are exported aligned with the query columns. |
 | `--ref-snp-bim-sources` | BIM grid: PLINK `.bim` or `.bim.gz` files define the SNP rows from `CHR`, `SNP`, one-based `BP`, `A1` and `A2`; the alleles keep the `.bim` order and take part in matching only under allele-aware modes; `CM` is ignored, no `.bed` or `.fam` files are read, and no baseline values are created. |
 | `--gene-coordinate-file` | Required for gene lists; the gene coordinate catalog is the only authority for gene identifiers and intervals. |
-| `--padding-bp` | Required for gene lists as an explicit non-negative integer (`0` means gene bodies only); defaults to 0 for BED files. |
+| `--padding-bp` | Base pairs added to both ends of every query interval on both routes, BED files and gene lists, before covered SNPs are found; starts are clipped at 0. BED files: optional, default 0, so the intervals are used as given; leave it at 0 when the BED intervals already include padding, because a nonzero value pads them a second time. Gene lists: required as an explicit non-negative integer (`0` means gene bodies only). |
 | `--allow-unresolved-genes` | Gene lists only. Without it, resolution is strict; with it, allowlisted rejected rows are omitted and the resolved subset is used. Python: `gene_list_resolution_policy=None` (strict) or `"resolved-only"`. |
 | `--gene-exclude-regions` | Gene lists only: `none` (default) or `mhc`; a gene is excluded by its unpadded interval. |
 

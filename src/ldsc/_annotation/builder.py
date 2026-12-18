@@ -170,10 +170,11 @@ def build_parser() -> argparse.ArgumentParser:
     query_sources.add_argument(
         '--padding-bp', type=int, default=None, metavar='BP',
         help=(
-            'Extend each BED interval or gene boundary by this many base pairs at both ends, then find covered '
-            'SNPs. Omission means 0 for BED input; gene-list input requires an explicit nonnegative value, '
-            'including 0 for gene bodies. Set to 0 if your BED intervals are already padded to avoid double '
-            'padding.'
+            'Add this many base pairs to both ends of every query interval, then find covered SNPs. Applies to '
+            'BED intervals (--query-annot-bed-sources) and gene intervals (--query-annot-gene-list-sources). '
+            'BED input: omission means 0, so intervals are used as given. Set to 0 if your BED intervals are '
+            'already padded, to avoid double padding. Gene-list input requires an explicit nonnegative value, '
+            'including 0 for gene bodies.'
         ),
     )
     query_sources.add_argument(

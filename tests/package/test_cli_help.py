@@ -265,10 +265,12 @@ def test_path_help_distinguishes_suites_globs_and_single_files(commands):
         assert "'*'" in help_text
 
 
-def test_ldscore_padding_help_warns_against_double_padding(commands):
-    help_text = commands["ldscore"]._option_string_actions["--padding-bp"].help
-    assert "Set to 0 if your BED intervals are already padded" in help_text
-    assert "double padding" in help_text
+@pytest.mark.parametrize("command", ("annotate", "ldscore", "quantile-h2"))
+def test_padding_help_covers_bed_and_warns_against_double_padding(commands, command):
+    help_text = commands[command]._option_string_actions["--padding-bp"].help
+    assert "BED intervals (--query-annot-bed-sources)" in help_text
+    assert "--query-annot-gene-list-sources" in help_text
+    assert "Set to 0 if your BED intervals are already padded, to avoid double padding." in help_text
 
 
 def test_munge_restriction_options_are_mutually_exclusive(commands):

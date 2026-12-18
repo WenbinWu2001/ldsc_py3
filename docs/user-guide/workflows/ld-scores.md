@@ -1,6 +1,6 @@
 # Calculate LD scores
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 `ldsc ldscore` computes LD scores from a reference panel and writes them to an LD-score directory.
 The regression commands `h2`, `rg` and `partitioned-h2` read that directory through `--ldscore-dir` and never recompute LD scores, so one LD-score directory serves every trait you analyze with the same reference panel and annotations.
@@ -106,7 +106,8 @@ ldsc ldscore \
 
 Each BED file becomes one query annotation named after the file.
 BED sources accept exact paths or quoted `*` patterns; `@` is not expanded for them.
-`--padding-bp` extends every interval at both ends and defaults to 0; keep it at 0 when the intervals already include the padding you want.
+`--padding-bp` applies to BED files as well as gene lists: it adds the same number of base pairs to both ends of every interval, on top of the coordinates in the file, and defaults to 0 for BED files.
+Leave it at 0 when the intervals already include the padding you want; a nonzero value pads them a second time.
 BED file rules are in [Prepare BED files](annotations.md#prepare-bed-files) and the [BED input format](../../reference/formats/bed-intervals.md).
 
 For prebuilt query files written by `ldsc annotate`, pass the exported baseline and query files together:

@@ -1,6 +1,6 @@
 # Gene-list query input
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-18
 
 `ldsc ldscore` accepts one or more focal gene lists through `--query-annot-gene-list-sources`.
 Direct mode requires an explicit gene coordinate catalog; indexed mode uses only the catalog embedded in the gene LD-score index.
@@ -28,6 +28,9 @@ Padding is deliberately mode-specific:
 | Live BED | Effective `0` | Unpadded BED | Padded BED |
 | Prebuilt annotation or no query | Accepted | Rejected | Rejected |
 | Indexed gene list | Required omission; inherit index | Rejected | Rejected |
+
+Padding is not specific to gene lists: on the live BED route it is added to the coordinates as written in the BED file.
+If the BED intervals already include the padding you want, omit `--padding-bp` or pass 0, so the intervals are not padded twice.
 
 This hard-stop behavior is intentional for SLURM workflows: a successful job
 must not depend on someone noticing a warning in a log file.

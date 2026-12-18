@@ -1,6 +1,6 @@
 # Create reusable SNP annotations
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 `ldsc annotate` projects BED intervals or gene lists onto an annotation SNP grid and writes reusable annotation files (`.annot.gz`), one query annotation per BED file or gene list.
 `ldsc ldscore` reads BED files and gene lists itself, so this step is optional for query annotations; use it when you want annotation files on disk to inspect, share or reuse across LD-score runs.
@@ -23,7 +23,7 @@ Pass actual `.bim` file names, not a PLINK prefix.
 
 | Query route | Option | Required with it |
 | --- | --- | --- |
-| BED files | `--query-annot-bed-sources` | Nothing else; `--padding-bp` is optional and defaults to 0. |
+| BED files | `--query-annot-bed-sources` | Nothing else; `--padding-bp` is optional, defaults to 0 and, when set, also pads BED intervals (see [Prepare BED files](#prepare-bed-files)). |
 | Gene lists | `--query-annot-gene-list-sources` | `--gene-coordinate-file` and an explicit `--padding-bp` (0 for gene bodies). |
 
 For the coordinate-family modes `chr_pos` and `chr_pos_allele_aware` (the default), pass `--genome-build` as `auto`, `hg19` or `hg38`; on the gene-list route an omitted genome build is treated as `auto`.
@@ -46,7 +46,8 @@ chr1	5000	5400
 - Each file's name without its final extension becomes the query annotation name, so names must be unique and must not equal a baseline column; `enhancers.bed.gz` becomes `enhancers.bed`.
 - Plain text and gzip are accepted; comment, `track`, `browser` and one leading header line are skipped.
 - Chromosome labels must be 1–22, X, Y, M or MT; `ldscore` skips and counts the lines on X, Y, M and MT, while `annotate` keeps them for grid rows on those chromosomes.
-- `--padding-bp` adds the same number of base pairs to both ends of every interval in the run; keep it at 0 when the intervals already contain the padding you want.
+- `--padding-bp` applies to BED files as well as gene lists: it adds the same number of base pairs to both ends of every interval in the run, on top of the coordinates in the file.
+  Leave it at 0 (the default for BED files) when the intervals already contain the padding you want; a nonzero value pads them a second time.
 
 Text BED files are different from the binary PLINK `.bed` genotype files.
 Pass BED files as exact paths or a quoted `*` pattern such as `"beds/*.bed"`; `@` is not expanded for BED sources.

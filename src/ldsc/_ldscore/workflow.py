@@ -212,10 +212,12 @@ def build_parser() -> argparse.ArgumentParser:
     queries.add_argument(
         '--padding-bp', type=int, default=None, metavar='BP',
         help=(
-            'Extend BED intervals or gene boundaries by this many base pairs at both ends, then find covered '
-            'SNPs. Omission means 0 for BED input; direct gene-list input requires an explicit value, including '
-            '0. Cannot be used with prebuilt annotations, no query, or --gene-ldscore-index-dir. Set to 0 if your '
-            'BED intervals are already padded to avoid double padding.'
+            'Add this many base pairs to both ends of every query interval, then find covered SNPs. Applies to '
+            'BED intervals (--query-annot-bed-sources) and gene intervals (direct '
+            '--query-annot-gene-list-sources). BED input: omission means 0, so intervals are used as given. '
+            'Set to 0 if your BED intervals are already padded, to avoid double padding. Direct gene-list input '
+            'requires an explicit value, including 0 for gene bodies. Cannot be used with prebuilt annotations, '
+            'no query, or --gene-ldscore-index-dir.'
         ),
     )
     queries.add_argument(

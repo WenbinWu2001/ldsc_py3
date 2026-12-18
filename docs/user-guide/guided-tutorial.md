@@ -1,6 +1,6 @@
 # Guided tutorial
 
-Last updated on: 2026-12-10
+Last updated on: 2026-12-18
 
 This tutorial runs one complete analysis with LDSC3, from raw summary statistics to SNP heritability, genetic correlation and partitioned heritability.
 It follows the main path only; each section links to the workflow page that covers the options, outputs and caveats in full.
@@ -62,7 +62,7 @@ A few conventions apply to every command:
 - Quote path tokens such as globs and `@` chromosome suites so the shell passes them to LDSC3 unchanged; see [input paths](../reference/input-paths.md#pattern-support-in-command-help).
 - Each command creates its `--output-dir` if needed and refuses to write into a directory that already holds that command's outputs, including the log of a failed run; to rerun a step into the same directory, add `--overwrite`, which replaces that command's earlier outputs there.
 - Each command writes its log under `diagnostics/` in its output directory.
-- By default, the regression SNPs are the HM3 map without the MHC and centromere regions, and munging keeps only HM3 SNPs; see [reference and regression SNPs](../reference/ldscore-snp-universes.md).
+- By default, the regression SNPs are the HapMap3 SNPs outside the MHC and centromere regions, and munging keeps only HapMap3 SNPs; the exact filters behind each SNP set are in [how each SNP set is formed](../reference/ldscore-snp-universes.md#how-each-snp-set-is-formed).
 
 ## Munge summary statistics
 

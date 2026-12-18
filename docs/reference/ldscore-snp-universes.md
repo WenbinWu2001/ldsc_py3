@@ -1,17 +1,76 @@
 # Reference and regression SNPs
 
-Last updated on: 2026-11-06
+Last updated on: 2026-12-18
 
-This table distinguishes the SNP sets used by canonical LD score regression (LDSC) and by stratified LD score regression (S-LDSC; Finucane et al. 2015).
-It is especially important for MHC and pericentromeric exclusions.
+This page defines the SNP sets used by canonical LD score regression (LDSC) and by stratified LD score regression (S-LDSC; Finucane et al. 2015), and states which inputs are intersected to form each one.
+It is especially important for MHC and pericentromeric exclusions, which remove regression SNPs but never reference SNPs.
 
-| Quantity | Appropriate SNP set |
+| Quantity | SNP set |
 |---|---|
-| Reference SNPs $k$ that contribute to baseline and query LD scores | Broad retained 1000 Genomes/PLINK reference SNPs, including MHC and pericentromeric SNPs |
-| Written LD-score rows and regression SNPs $j$ | HapMap3 intersected with the complement of MHC, pericentromeric, and other declared regression-SNP exclusions |
-| Regression-weight LD score `w_ld` | Computed within the filtered HapMap3 regression SNPs; excluded-region SNPs neither enter the regression nor contribute to `w_ld` |
-| All-SNP counts, common-SNP counts, and baseline-overlap counts | Broad retained reference SNPs, which are also the assumed causal SNPs (with the ordinary MAF threshold for common-SNP counts), not only regression SNPs |
-| Final `h2`, `rg`, and `partitioned-h2` observations | Intersection of the filtered regression SNPs, written LD-score rows, regression weights, and munged summary statistics |
+| Reference SNPs $k$ that contribute to baseline and query LD scores | Reference-panel SNPs ∩ `--ref-panel-snps-file` ∩ SNPs with a valid SNP identity ∩ annotation SNP grid ∩ SNPs that pass genotype QC ∩ MAF at least `--maf-min`; MHC and pericentromeric SNPs are kept |
+| Written LD-score rows and regression SNPs $j$ | Reference SNPs ∩ (HM3 map, or `--regr-snps-file`), minus the region-exclusion preset (MHC and centromeres by default) |
+| Regression-weight LD score `w_ld` (`regression_ld_scores`) | Rows and contributing SNPs are both the regression SNPs; excluded-region SNPs neither enter the regression nor contribute to `w_ld` |
+| All-SNP counts, common-SNP counts, and baseline-overlap counts | All reference SNPs, which are also the assumed causal SNPs; common-SNP counts keep the reference SNPs with MAF at least `--common-maf-min` |
+| Final `h2` and `partitioned-h2` observations | Regression SNPs ∩ the trait's munged summary statistics, minus rows with missing or infinite `Z` or `N`, minus SNPs above the chi-square cap when one applies |
+| Final `rg` observations | Regression SNPs ∩ trait 1 ∩ trait 2, minus the same rows, minus A/T and C/G SNPs and SNPs whose two traits list different allele pairs, minus SNPs above `--chisq-max` when given |
+
+## How each SNP set is formed
+
+Every intersection below matches SNPs on their SNP identity under the run's SNP identifier mode.
+A SNP restriction file or annotation file without `A1` and `A2` is matched on base identity (rsID, or `CHR` and `POS`) even in an allele-aware mode.
+The sets are nested: every regression SNP is a reference SNP, and every regression observation is a regression SNP.
+
+### Reference SNPs
+
+The reference SNPs of one `ldscore` run are, per chromosome, the reference-panel SNPs that survive every step below.
+The steps are listed in the PLINK execution order and named as in the [reference-SNP funnel](#reference-snp-funnel), which counts the SNPs each step removed.
+
+1. `panel_rows`: the SNP rows of the reference panel, the `.bim` rows of a PLINK reference panel or the sidecar rows of an R² matrix.
+2. `ref_panel_snps_file`: intersected with `--ref-panel-snps-file` when given.
+3. `identity_cleanup`: minus the rows that SNP identity cleanup drops (rows without an allele-aware SNP identity, multi-allelic positions and duplicate SNP identities), as described under [reference-panel rows without an allele-aware SNP identity](#reference-panel-rows-without-an-allele-aware-snp-identity).
+4. `annotation_snp_grid`: intersected with the annotation SNP grid, the rows of the baseline (or prebuilt query) annotation files, as described under [reference SNPs on the annotation SNP grid](#reference-snps-on-the-annotation-snp-grid).
+   BED and gene-list queries are projected onto the baseline rows and add no step.
+   A run with no annotation files has no grid and skips this step.
+5. `genotype_qc` (PLINK only): minus SNPs that are monomorphic or have no genotype among the individuals kept by `--keep-indivs-file`.
+6. `maf_floor`: minus SNPs whose MAF is below `--maf-min` when given (a SNP with MAF equal to the value is kept).
+
+For an R² matrix, steps 3 and 5 and `--keep-indivs-file` were applied when `build-r2-matrix` wrote the sidecar, together with that command's own SNP restriction, `--maf-min`, liftover and duplicate-position filtering.
+`ldscore` then applies only its `--ref-panel-snps-file`, its `--maf-min` and the annotation SNP grid to the sidecar rows, and it rejects `--keep-indivs-file`.
+
+The reference SNPs are not intersected with the HM3 map, `--regr-snps-file` or the region-exclusion preset, and `--common-maf-min` removes no SNP.
+MHC and pericentromeric SNPs therefore stay reference SNPs and contribute to LD scores, counts and overlaps; see [consequence for region exclusions](#consequence-for-region-exclusions).
+
+### Regression SNPs
+
+The regression SNPs are the rows written to `ldscore.baseline.parquet` and every query file:
+
+regression SNPs = reference SNPs ∩ regression-SNP candidates, minus the SNPs inside the region-exclusion preset.
+
+- The regression-SNP candidates are the HM3 map by default, matched on its rsIDs in rsID-family modes or on its positions in the run's genome build in coordinate-family modes, and also on its alleles in allele-aware modes.
+  `--regr-snps-file` replaces the HM3 map; it does not add to it.
+- `--regr-snps-exclude-regions` selects the preset, `mhc-and-centromeres` by default; `none` removes nothing.
+- Because they are reference SNPs, the regression SNPs are on the annotation SNP grid and pass `--maf-min`; a regression-SNP candidate that is not a reference SNP is not written.
+- `LDScoreCalculator.run()` called from Python without `regression_snps` has no candidate list, so every reference SNP outside the excluded regions is a regression SNP; see [Python usage](../user-guide/python-usage.md).
+
+The regression-weight LD score `regression_ld_scores` uses the regression SNPs both as its rows and as its contributing SNPs.
+The source is `compute_chromosome()` and `regression_mask_from_keys()` in [_ldscore/compute.py](../../src/ldsc/_ldscore/compute.py).
+
+### Counts and overlap
+
+The all-SNP count of an annotation sums its values over all reference SNPs, and the common-SNP count sums them over the reference SNPs with MAF at least `--common-maf-min` (default 0.05).
+The annotation overlap matrix uses the same reference SNPs.
+Neither depends on the regression SNPs or the region-exclusion preset (`annotation_statistics` in [_annotation/overlap.py](../../src/ldsc/_annotation/overlap.py)).
+
+### Regression observations
+
+`h2`, `partitioned-h2` and `rg` never recompute LD scores, so their SNPs are a subset of the regression SNPs fixed by `ldscore`:
+
+- `h2` and `partitioned-h2` fit regression SNPs ∩ the trait's munged summary statistics, minus summary-statistics rows with missing or infinite `Z` or `N` ([missing or infinite statistics](regression-options.md#16-missing-or-infinite-statistics)), minus SNPs whose $\chi^2$ exceeds the cap when one applies.
+  The cap applies by default to `partitioned-h2` and to `h2` with several LD-score columns; single-annotation `h2` is capped only with `--chisq-max` ([regression options](regression-options.md#14-parameter-reference)).
+- `rg` fits regression SNPs ∩ trait 1 ∩ trait 2, minus the same missing or infinite rows of either trait, minus A/T and C/G SNPs and SNPs whose two traits list different allele pairs ([allele alignment between traits](regression-options.md#31-allele-alignment-between-traits)), minus SNPs with $Z_1^2 Z_2^2$ above the square of `--chisq-max` when given.
+
+The munged summary statistics are themselves restricted to the HM3 map by default (`munge-sumstats --sumstats-snps-file` replaces it and `--no-snp-restriction` removes the restriction); see [munge summary statistics](../user-guide/workflows/munge-sumstats.md).
+The post-filter SNP count of each fit is recorded in the result metadata (`n_snps`, or `n_snps_used` per `rg` pair).
 
 ## Reference SNPs on the annotation SNP grid
 
@@ -139,7 +198,11 @@ SNP-by-atom matrix and are not a second computation of the regression weights.
 
 ## Exact gene LD-score index
 
-The gene LD-score index defaults the written rows and regression SNPs to the bundled HapMap3 SNPs minus `mhc-and-centromeres`, intersected with the retained reference SNPs.
+The gene LD-score index forms its SNP sets with the formulas of [how each SNP set is formed](#how-each-snp-set-is-formed), fixed when the index is built:
+
+- reference SNPs = PLINK `.bim` rows after identity cleanup ∩ the baseline annotation SNP grid ∩ SNPs that pass genotype QC among the `--keep-indivs-file` individuals ∩ MAF at least `--maf-min`; `build-gene-ldscore-index` has no `--ref-panel-snps-file`;
+- regression SNPs = reference SNPs ∩ (HM3 map, or `--regr-snps-file`), minus the `--regr-snps-exclude-regions` preset (`mhc-and-centromeres` by default).
+
 A custom `--regr-snps-file` replaces the HapMap3 candidate set, and the selected `--regr-snps-exclude-regions` policy is then subtracted.
 This is a **regression-SNP policy**, not an HM3-only reference panel:
 

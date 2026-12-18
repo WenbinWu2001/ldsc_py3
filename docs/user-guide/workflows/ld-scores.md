@@ -49,7 +49,7 @@ The plain stem `1000G.EUR.QC.` finds the complete per-chromosome trios `1000G.EU
 | `ldscore.overlap.parquet` | The annotation overlap matrix that `partitioned-h2` requires; written when the run has two or more LD-score columns. |
 | `diagnostics/` | `ldscore.log`, per-chromosome logs under `chromosome-logs/`, and query status, scope and input-issue tables when they apply. |
 
-The rows of the baseline and query files are the regression SNPs, by default the HM3 map after MHC and centromere exclusion.
+The rows of the baseline and query files are the regression SNPs, by default the HapMap3 SNPs outside the MHC and centromere regions.
 Each of these files covers all computed chromosomes, with one Parquet row group per chromosome.
 The baseline and query files also carry the reference panel's `A1` and `A2` for SNP identity, whatever alleles the annotation files list: `A1` is the minor allele in the retained reference individuals, and it is not the effect allele of summary statistics (see [allele orientation](../concepts/allele-orientation.md)).
 `regression_ld_scores` is the LD score computed over the regression SNPs only, which legacy LDSC wrote as the separate `.w.l2.ldscore` weight file.
@@ -130,9 +130,9 @@ After a BED or gene-list run, `diagnostics/query_annotation_status.tsv` records 
 ## Choose which SNPs are used
 
 LDSC3 keeps two SNP sets apart.
-The reference SNPs, all retained reference-panel SNPs, contribute to every LD score and to the annotation counts and overlaps.
-The regression SNPs are the rows written to the output and used in the regression.
-The full definitions are in [reference and regression SNPs](../../reference/ldscore-snp-universes.md).
+The reference SNPs are the SNPs of the reference panel, limited to the annotation SNP grid when you supply annotation files; they contribute to every LD score and to the annotation counts and overlaps, including SNPs in the MHC and centromere regions.
+The regression SNPs, the HapMap3 SNPs by default, are the rows written to the output and used in the regression.
+The options below narrow either set; [how each SNP set is formed](../../reference/ldscore-snp-universes.md#how-each-snp-set-is-formed) gives the exact filters and intersections.
 
 | Option | Effect |
 | --- | --- |

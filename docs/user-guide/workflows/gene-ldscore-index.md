@@ -1,6 +1,6 @@
 # Score gene lists with a gene LD-score index
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 A gene LD-score index moves the expensive reference-panel calculation for one baseline, one PLINK reference panel and one gene coordinate catalog into a one-time build.
 Later gene-list runs, in indexed mode, assemble exact LD scores from the stored index without rereading the PLINK genotypes or the baseline annotations.
@@ -49,7 +49,7 @@ The gene coordinate catalog and gene-list formats are those of direct runs; see 
 The padding and gene exclusion are fixed in the index.
 The index defaults are `--padding-bp 0` (gene bodies) and `--gene-exclude-regions mhc`, unlike direct runs, where `--padding-bp` has no default and `--gene-exclude-regions` defaults to `none`.
 The example above requests 100 kb padding, which is why its directory is named `baseline_100kb`.
-Regression SNPs default to the HM3 map minus `mhc-and-centromeres`.
+Regression SNPs default to the HapMap3 SNPs minus `mhc-and-centromeres`.
 To use your own regression SNPs, add `--regr-snps-file custom_regression_snps.tsv`, a headered table whose required columns depend on the SNP identifier mode (`SNP`, or `CHR` and `POS` in the asserted genome build); `--regr-snps-exclude-regions` still applies afterwards, and `none` keeps every listed SNP.
 The file format is in [build one complete index](../../reference/gene-ldscore-index.md#build-one-complete-index).
 

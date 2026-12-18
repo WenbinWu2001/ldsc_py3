@@ -1,6 +1,6 @@
 # Partitioned heritability
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 Partitioned heritability asks how SNP heritability is distributed across annotations, estimated with stratified LD score regression (S-LDSC; Finucane et al. 2015).
 LDSC3 runs it in two steps: `ldsc ldscore` computes LD scores for baseline annotations and any query annotations, and `ldsc partitioned-h2` fits the regression.
@@ -48,13 +48,13 @@ ldsc ldscore \
 
 Defaults used by this command:
 
-- Regression SNPs are the packaged HM3 map; `--regr-snps-file` replaces it.
+- Regression SNPs are the HapMap3 SNPs; `--regr-snps-file` replaces them.
 - `--regr-snps-exclude-regions mhc-and-centromeres` removes MHC and centromere SNPs from the regression SNPs only; reference SNPs and annotation counts are unchanged.
 - `--common-maf-min 0.05` defines the common-SNP counts (MAF at least 0.05).
-- All reference SNPs contribute to LD scores; `--ref-panel-snps-file` restricts them.
+- Reference SNPs are the PLINK SNPs on the baseline annotation SNP grid, and all of them contribute to LD scores; `--ref-panel-snps-file` restricts them.
 
 For a baseline-only analysis, omit the query flag.
-For the difference between reference SNPs and regression SNPs, see [reference and regression SNPs](../../reference/ldscore-snp-universes.md); all `ldscore` options are described in [LD scores](ld-scores.md).
+For the difference between reference SNPs and regression SNPs and the exact filters behind each, see [how each SNP set is formed](../../reference/ldscore-snp-universes.md#how-each-snp-set-is-formed); all `ldscore` options are described in [LD scores](ld-scores.md).
 
 ### Reuse query annotations across runs
 

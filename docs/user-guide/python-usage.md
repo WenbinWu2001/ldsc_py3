@@ -1,6 +1,6 @@
 # Using LDSC3 from Python
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 This page collects the Python API for each workflow in the user guide.
 Each section below assumes the setup described here and links back to the workflow page that explains the analysis.
@@ -215,7 +215,7 @@ For a BIM grid, replace `ref_snp_annot_sources` with `ref_snp_bim_sources`; that
 Both files are identity-only filters: duplicate keys collapse, and columns such as `CM` and `MAF` do not override the reference panel.
 
 The comparison above counts annotation rows against the regression SNPs written to `ldscore.baseline.parquet`, which every query file shares.
-Rows are not written when they are absent from the reference panel after its restrictions and MAF filter, absent from the regression SNP candidates, or inside the excluded regions.
+Rows are not written when they are not reference SNPs (absent from the reference panel, or removed by `ref_panel_snps_file`, SNP identity cleanup, genotype QC or the MAF filter), absent from the regression SNP candidates, or inside the excluded regions.
 It does not count how many reference SNPs contributed to the LD scores; those stay in the broader reference set used for LD scores, counts and overlaps.
 See [reference and regression SNPs](../reference/ldscore-snp-universes.md).
 

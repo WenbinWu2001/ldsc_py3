@@ -1,6 +1,6 @@
 # Estimate SNP heritability
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 `ldsc h2` estimates the SNP heritability of one trait with LD score regression (LDSC; Bulik-Sullivan et al. 2015): it regresses the trait's $\chi^2$ statistics on LD scores and turns the slope into SNP heritability.
 It writes the estimate with its block-jackknife standard error, the regression intercept, and the binned data behind a diagnostic plot.
@@ -17,7 +17,7 @@ To divide SNP heritability among annotations, use [partitioned heritability](par
 Both inputs must use the same SNP identifier mode and, for coordinate-family modes, the same genome build.
 `h2` has no option to choose either: it reads them from the two files and stops if they disagree (`--allow-identity-downgrade` is the one exception, described under [options](#options-you-may-change)).
 Choose them when you munge the summary statistics and compute the LD scores; see [SNP identity and genome build](../concepts/snp-identity-and-genome-build.md).
-The regression SNPs (the HM3 map by default) are fixed when the LD scores are computed; see [reference and regression SNPs](../../reference/ldscore-snp-universes.md).
+The regression SNPs (the HapMap3 SNPs by default) are fixed when the LD scores are computed; the exact filters behind them are in [how each SNP set is formed](../../reference/ldscore-snp-universes.md#how-each-snp-set-is-formed).
 
 ## Run the analysis
 

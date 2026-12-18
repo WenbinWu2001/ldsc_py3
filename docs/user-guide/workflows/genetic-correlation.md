@@ -1,6 +1,6 @@
 # Estimate genetic correlation
 
-Last updated on: 2026-12-07
+Last updated on: 2026-12-18
 
 `ldsc rg` estimates the genetic correlation between traits with cross-trait LD score regression (LDSC; Bulik-Sullivan et al. 2015).
 It fits every pair of the traits you supply, or each trait against one anchor trait, and also fits each trait's SNP heritability on its own.
@@ -21,6 +21,8 @@ All traits and the LD scores must share the SNP identifier mode and, in coordina
 `rg` checks the genome build of every trait and the LD scores together before fitting anything, and reports all conflicting or unresolved inputs in one error.
 It has no option to override the build; supply matching inputs, as described in the [genome-build policy](../../reference/snp-identity-and-genome-build.md#genome-build-policy).
 Legacy text files are matched to the LD scores by rsID instead.
+
+Each pair is fitted on the regression SNPs (the HapMap3 SNPs by default) that both traits share; every filter applied to them is listed in [how each SNP set is formed](../../reference/ldscore-snp-universes.md#how-each-snp-set-is-formed).
 
 Give each trait a distinct `--trait-name` when you munge it; that label names the trait in every output.
 
